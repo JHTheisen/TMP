@@ -4,6 +4,7 @@ import math
 from celestial_control import CelestialTracker, parse_tracking_command, RESULT_MAX_AGE
 from celestial_targets import NamedTarget
 from stepped_playback import PhotoSettings, SteppedPlayback
+from keyframe_planner import MotionCapabilities
 
 
 @dataclass(frozen=True)
@@ -39,8 +40,10 @@ class AutoSession:
         self.celestial_feedback = ""
         self.celestial_source = ""
         self._manual_rearm_required = False
+        self.manual_rearm_reason = ""
         self.photo_settings = PhotoSettings()
         self.stepped = None
+        self.photo_timing = ""
         self.camera_events = []
         self.orientation_fields = {}
         self.orientation_received_at = None
@@ -60,6 +63,8 @@ class AutoSession:
 
     def _require_manual_rearm(self):
         self._manual_rearm_required = True
+        self.manual_rearm_reason = ("stepped photography failed" if self.stepped is not None
+                                    else "unexpected celestial failure")
 
     def consume_manual_rearm_required(self):
         required = self._manual_rearm_required
@@ -256,6 +261,8 @@ class AutoSession:
         self.play_duration = self.duration
         self.stepped = (SteppedPlayback(self.frames["A"], self.frames["B"], self.photo_settings, self.duration)
                         if action == "play_stepped" else None)
+        if self.stepped is not None:
+            self.photo_timing = ""
         self.phase = "PREFLIGHT_STOP"
         self.pending_id = self.continuation = None
         self.last_rx = now
@@ -264,6 +271,9 @@ class AutoSession:
         return self._command("STOP")
 
     def _finish(self, note):
+        if self.stepped is not None:
+            self._require_manual_rearm()
+            note += "; photos canceled. Move sticks, then center for 0.5 s to rearm manual."
         self.stepped = None
         if self.action == "celestial" and self.celestial is not None:
             self.celestial.cancel()
@@ -278,6 +288,8 @@ class AutoSession:
             self.orientation_fields = fields
             self.orientation_received_at = now
         if line.startswith(("M09_xbox_control:", "KEYFRAME_INVALIDATED ")) or line == "M09 ABORTED":
+            if self.stepped is not None:
+                self._require_manual_rearm()
             if line.startswith("M09_xbox_control:"):
                 self.orientation_fields = {}
                 self.orientation_received_at = None
@@ -434,6 +446,14 @@ class AutoSession:
                 self.invalidate("keyframe epoch mismatch")
                 self._finish(self.note)
                 return
+            if self.stepped is not None:
+                try:
+                    self.stepped.plan(MotionCapabilities.from_snapshot(fields))
+                    self.photo_timing = self.stepped.timing_summary()
+                except ValueError as error:
+                    self._finish(str(error))
+                    self.deadline = now + 4.0
+                    return
             if self.stepped is not None and not travel:
                 self._prepare_photo_move(now)
                 return
@@ -481,7 +501,7 @@ class AutoSession:
     def frame(self, now):
         if self.busy and ((self.deadline is not None and now >= self.deadline) or
                           (self.last_rx is not None and now - self.last_rx > 3.0)):
-            if self.action == "celestial":
+            if self.action == "celestial" or self.stepped is not None:
                 self._require_manual_rearm()
             self.invalidate("autonomous acknowledgment/telemetry timed out; coordinate confidence unknown")
             self.cancel(now, self.note)
@@ -549,7 +569,8 @@ class AutoSession:
         yaw, pitch, carriage = self.stepped.last_target
         self.continuation = self._command(
             f"KEYMOVE {ident} {self.stepped.start.epoch} {yaw} {pitch} {carriage} {self.stepped.segment_ms}")
-        self.note = f"Moving to photo waypoint {self.stepped.index + 1}/{self.stepped.settings.segments}."
+        self.note = (f"Moving to photo waypoint {self.stepped.index + 1}/{self.stepped.settings.segments}; "
+                     f"segment {self.stepped.segment_ms} ms.")
 
     def take_camera_events(self):
         """Nonblocking hook: consume exposure requests only after a confirmed stop.
@@ -578,4 +599,5 @@ class AutoSession:
                 "LS click (8): return A | RS click (9): 1/2 deg | D-pad: up/down pitch, right/left yaw",
                 "A (0): LEVEL pitch | Y (3): NORTH yaw (magnetic)",
                 "Space/F12: STOP | B / keyboard X: abort; hold B 2s to exit | Move sticks to take over automatic motion",
-                f"Generated steps (startup-relative, unhomed): {captures}", self.note] + self.celestial_display_lines()
+                f"Generated steps (startup-relative, unhomed): {captures}", self.note] + (
+                    [self.photo_timing] if self.photo_timing else []) + self.celestial_display_lines()

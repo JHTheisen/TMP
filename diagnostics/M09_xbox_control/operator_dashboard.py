@@ -509,7 +509,7 @@ class OperatorDashboard:
                 self._field(screen, name, label, getattr(self, name),
                             pygame.Rect(panel.x + 14 + index * (field_w + 10), panel.y + 64, field_w, 66))
             self._text(screen, self.small, "Return to A, then stop and request a photo at each waypoint, including B.", (panel.x + 14, panel.y + 151))
-            self._text(screen, self.small, f"Movement budget: {auto.duration}s total; each segment takes at least 1s. Camera hook: log event only.", (panel.x + 14, panel.y + 174), MUTED)
+            self._text(screen, self.small, auto.photo_timing or f"Requested motion: {auto.duration}s; firmware limits may extend it. Camera hook: log event only.", (panel.x + 14, panel.y + 174), MUTED)
             self._text(screen, self.small, self.notice or auto.note, (panel.x + 14, panel.y + 199), MUTED)
             self._button(screen, "play_stepped", "START STEPPED", pygame.Rect(panel.right - 178, panel.bottom - 50, 164, 36), ACCENT)
 

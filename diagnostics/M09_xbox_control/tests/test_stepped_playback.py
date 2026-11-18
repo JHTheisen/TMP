@@ -3,6 +3,10 @@ import unittest
 
 from auto_control import AutoSession, Keyframe
 from stepped_playback import PhotoSettings, SteppedPlayback
+from keyframe_planner import MotionCapabilities, axis_feasible
+
+CAPS = ("keymove_planner=1 keymove_speed_hz=2000/2400/2000 "
+        "keymove_accel=2000/2400/2000 keymove_min_ms=1000 keymove_max_ms=60000")
 
 
 class PhotoPlaybackTests(unittest.TestCase):
@@ -15,7 +19,7 @@ class PhotoPlaybackTests(unittest.TestCase):
         self.assertEqual(auto.request("play_stepped", 0, True), b"STOP\n")
         auto.receive("M09 READY", .1)
         self.assertTrue(auto.frame(.2).startswith(b"SNAP "))
-        auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps=10 pitch_steps=-20 carriage_steps=30", .3)
+        auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps=10 pitch_steps=-20 carriage_steps=30 {CAPS}", .3)
         return auto
 
     def arrive(self, auto, now):
@@ -92,9 +96,8 @@ class PhotoPlaybackTests(unittest.TestCase):
         for args in ((0,), (65,), (1.5,), (True,), (8, -1), (8, float("nan")), (8, 1, 61)):
             with self.assertRaises(ValueError):
                 PhotoSettings(*args)
-        auto = self.start(PhotoSettings(64, 0, 0))
-        plan = auto.stepped
-        self.assertEqual(plan.segment_ms, 1000)
+        auto = self.start()
+        plan = SteppedPlayback(auto.frames["A"], auto.frames["B"], PhotoSettings(64, 0, 0), 10)
         targets = []
         for _ in range(64):
             plan.last_target = plan.target()
@@ -102,6 +105,81 @@ class PhotoPlaybackTests(unittest.TestCase):
             plan.trigger(0)
         self.assertEqual(targets[-1], auto.frames["B"].steps)
         self.assertTrue(all(b[0] >= a[0] and b[1] <= a[1] for a, b in zip(targets, targets[1:])))
+
+    def test_rejected_or_failed_move_never_advances_and_requires_rearm(self):
+        for result in ("REJECTED reason=axis=yaw requested_ms=1250 min_ms=1460 detail=duration too short",
+                       "REJECTED reason=previous motor stop still pending", "RESULT status=FAILED",
+                       "RESULT status=STOPPED"):
+            auto = self.start()
+            command = auto.frame(.4)
+            ident = command.split()[1].decode()
+            auto.receive(f"KEYMOVE {result} id={ident}", .5)
+            self.assertIn(result, auto.note)
+            auto.receive("M09 READY", .6)
+            self.assertTrue(auto.consume_manual_rearm_required())
+            self.assertIsNone(auto.frame(2))
+            self.assertEqual(auto.take_camera_events(), [])
+            self.assertIsNone(auto.stepped)
+
+    def test_recorded_movement_is_extended_before_command_and_reported(self):
+        auto = AutoSession()
+        auto.epoch = 42
+        auto.frames = {"A": Keyframe(42, (2992, 245, 4202), "", ""),
+                       "B": Keyframe(42, (-5531, 726, -799), "", "")}
+        auto.request("play_stepped", 0, True)
+        auto.receive("M09 READY", .1)
+        auto.frame(.2)
+        auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps=2992 pitch_steps=245 carriage_steps=4202 {CAPS}", .3)
+        command = auto.frame(.4).decode().split()
+        self.assertEqual(tuple(map(int, command[3:6])), (1927, 305, 3577))
+        self.assertEqual(int(command[6]), 1468)
+        self.assertIn("Requested 10s motion; effective 11.747s", auto.photo_timing)
+        self.assertIn("with photo delays 23.747s", auto.photo_timing)
+        previous = auto.frames["A"].steps
+        for n, duration in enumerate(auto.stepped.durations, 1):
+            target = auto.stepped.target(n)
+            for start, end, speed, acceleration in zip(previous, target, (2000, 2400, 2000), (2000, 2400, 2000)):
+                self.assertTrue(axis_feasible(end-start, duration, speed, acceleration))
+            previous = target
+        self.assertEqual(previous, auto.frames["B"].steps)
+
+    def test_old_or_bad_capabilities_fail_before_return_or_photo_motion(self):
+        for caps in ("", CAPS.replace("planner=1", "planner=2"), CAPS.replace("2000/2400/2000", "0/2400/2000")):
+            auto = AutoSession()
+            auto.epoch = 42
+            auto.frames = {"A": Keyframe(42, (0, 0, 0), "", ""),
+                           "B": Keyframe(42, (100, 100, 100), "", "")}
+            auto.request("play_stepped", 0, True)
+            auto.receive("M09 READY", .1)
+            auto.frame(.2)
+            auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps=10 pitch_steps=10 carriage_steps=10 {caps}", .3)
+            self.assertIn("update firmware", auto.note)
+            self.assertTrue(auto.consume_manual_rearm_required())
+            self.assertIsNone(auto.frame(.4))
+
+    def test_zero_motion_is_reported_without_inventing_motor_time(self):
+        frame = Keyframe(42, (100, -200, 300), "", "")
+        plan = SteppedPlayback(frame, frame, PhotoSettings(), 10)
+        plan.plan(MotionCapabilities.from_snapshot(dict(word.split("=") for word in CAPS.split())))
+        self.assertEqual(plan.segment_ms, 1250)
+        self.assertIn("effective 0.000s; with photo delays 12.000s", plan.timing_summary())
+
+    def test_unplannable_later_segment_cancels_before_first_move(self):
+        auto = AutoSession()
+        auto.epoch = 42
+        auto.frames = {"A": Keyframe(42, (0, 0, 0), "", ""),
+                       "B": Keyframe(42, (31, 0, 0), "", "")}
+        auto.request("play_stepped", 0, True)
+        auto.receive("M09 READY", .1)
+        auto.frame(.2)
+        # The first four-step segment is feasible at 1250 ms, but a later
+        # three-step segment cannot meet the unchanged sparse-step rule.
+        self.assertTrue(axis_feasible(4, 1250, 2000, 2000))
+        auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps=0 pitch_steps=0 carriage_steps=0 {CAPS}", .3)
+        self.assertIn("No common photo duration", auto.note)
+        self.assertTrue(auto.consume_manual_rearm_required())
+        self.assertIsNone(auto.frame(.4))
+        self.assertEqual(auto.take_camera_events(), [])
 
 
 if __name__ == "__main__":

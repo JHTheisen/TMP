@@ -17,16 +17,17 @@ Host entry point: `xbox_control.py`. There is no automatic startup movement.
 
 Both buses operate at 100 kHz. One acquisition task alternates read-only
 STATUS/RAW_ANGLE transactions every 10 ms (approximately 20 ms per encoder).
-Motor stepping remains independent of Python and I2C. Manual JOG retains its
-existing -1 step mapping on yaw/pitch. Automatic angular control instead uses
-the measured motor-to-encoder polarity, composed with each signed encoder scale.
+Motor stepping remains independent of Python and I2C. Manual yaw retains its
+existing -1 step mapping. Configured manual pitch and automatic angular control
+use motor-to-encoder polarity composed with the signed encoder scale. Without
+pitch geometry configured, manual pitch retains its legacy -1 recovery mapping.
 Positive calibrated yaw is clockwise looking down on the mount; positive pitch
-raises the camera. See the [direction regression and checks](audit/ENCODER_DIRECTION_FIX.md).
+raises the camera. See the [rebuilt pitch direction checks](audit/PITCH_REMOUNT_20261111.md).
 
 **Mounting matters:** the pitch encoder is before reduction. The operator-supplied
-ratios are yaw +1 and pitch **-0.06666667** output turns per encoder turn (about 1:15).
-The observed pitch mounting makes raw counts increase downward; the negative
-scale makes both measured pitch and automatic correction up-positive.
+ratios are yaw +1 and pitch **+0.06666667** output turns per encoder turn (about 1:15).
+On the rebuilt cradle, raising the camera increases raw pitch counts; the positive
+scale makes measured pitch, configured manual motion and automatic correction up-positive.
 These are configured in `Start_Gimbal.bat`; verify their direction signs on the
 mount. No encoder ratio or direction is inferred from motor counts. See
 [calibration](CELESTIAL.md). A shaft encoder measures
@@ -37,7 +38,7 @@ shaft motion, so downstream backlash, slip and flex cannot be observed by it.
 Use Python 3.11+ and install `requirements.txt` into its environment. Run:
 
 ```powershell
-python xbox_control.py --port COM9 --latitude 43.9425 --longitude -86.0394 --north-reference true --yaw-encoder-ratio 1 --pitch-encoder-ratio -0.06666667
+python xbox_control.py --port COM9 --latitude 43.9425 --longitude -86.0394 --north-reference true --yaw-encoder-ratio 1 --pitch-encoder-ratio 0.06666667
 ```
 
 Use your actual observing location. The existing `Start_Gimbal.bat` uses the

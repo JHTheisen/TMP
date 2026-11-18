@@ -33,7 +33,7 @@ void tracePitchDirection(const char *event, const char *call = "none", int rc = 
     // Bound chatter/rejected-start diagnostics independently of control. No wait.
     if (!allowPitchDirectionTrace()) return;
     const auto &m = manualPitch;
-    const int step = m.request ? stepDirection(m.request, true) : 0;
+    const int step = m.request ? manualStepDirection(m.request, true) : 0;
     const unsigned dir = pitchDirOutputReadback();
     char result[12];
     if (strcmp(call, "none") == 0) strcpy(result, "NA");

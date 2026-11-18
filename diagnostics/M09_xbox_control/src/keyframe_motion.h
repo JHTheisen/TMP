@@ -41,15 +41,22 @@ void snapshotKeyframe(uint32_t id) {
         rejectKeyframe("SNAP", id, "READY and all motors stopped required"); return;
     }
     const uint32_t now = millis();
-    char line[450];
+    // Planner v1 identifies keyframe_math.h admission semantics. Bump this
+    // version if those semantics change so hosts cannot use a stale model.
+    char line[650];
     snprintf(line, sizeof(line),
         "KEYFRAME_SNAPSHOT id=%lu epoch=%lu yaw_steps=%ld pitch_steps=%ld carriage_steps=%ld "
-        "heading=%.3f physical_pitch=%.3f feedback=AS5600 orientation_valid=%s orientation_age_ms=%lu north_set=%s unhomed=YES\n",
+        "heading=%.3f physical_pitch=%.3f feedback=AS5600 orientation_valid=%s orientation_age_ms=%lu north_set=%s unhomed=YES "
+        "keymove_planner=1 keymove_speed_hz=%lu/%lu/%lu keymove_accel=%ld/%ld/%ld keymove_min_ms=%lu keymove_max_ms=%lu\n",
         static_cast<unsigned long>(id), static_cast<unsigned long>(keyframeEpoch),
         static_cast<long>(yawMotor->getCurrentPosition()), static_cast<long>(pitchMotor->getCurrentPosition()),
         static_cast<long>(carriageMotor->getCurrentPosition()), orientation.heading, physicalPitch(),
         fresh(now) ? "YES" : "NO", static_cast<unsigned long>(fresh(now) ? now - lastFeedbackAt : UINT32_MAX),
-        fresh(now) && northUsable ? "YES" : "NO");
+        fresh(now) && northUsable ? "YES" : "NO",
+        static_cast<unsigned long>(keyframeSpeed(0)), static_cast<unsigned long>(keyframeSpeed(1)),
+        static_cast<unsigned long>(keyframeSpeed(2)), static_cast<long>(keyframeAcceleration(0)),
+        static_cast<long>(keyframeAcceleration(1)), static_cast<long>(keyframeAcceleration(2)),
+        static_cast<unsigned long>(m09::keyframes::MIN_DURATION_MS), static_cast<unsigned long>(m09::keyframes::MAX_DURATION_MS));
     queueText(line);
 }
 

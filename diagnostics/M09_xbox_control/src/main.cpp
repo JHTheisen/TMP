@@ -88,7 +88,7 @@ struct ManualAxis {
 };
 ManualAxis manualYaw, manualPitch, manualCarriage;
 // EncoderReference applies the signed mount scale once: physical UP is positive.
-// This mount needs pitch -24 deg/raw turn; automatic direction composes that
+// The rebuilt mount needs pitch +24 deg/raw turn; motor direction composes that
 // same sign below. Never add a display-only negation here.
 double physicalPitch() { return orientation.pitch; }
 HeadingTracker heading;
@@ -135,9 +135,9 @@ bool pitchControlRequired() { return !alignmentActive() || operation == Operatio
 const char *alignmentName() { return operation == Operation::LEVEL ? "LEVEL" : "NORTH"; }
 // Current mount: log 20261028T092214 shows negative FAS yaw steps INCREASE
 // raw/clockwise yaw, superseding the October 8 yaw assumption. Pitch is unchanged:
-// positive FAS pitch steps increase raw counts (negative configured scale).
+// positive FAS pitch steps increase raw counts.
 // Compose that hardware relationship with the signed encoder scale; do not
-// reuse the manual stick mapping, which deliberately remains unchanged.
+// substitute the legacy, unconfigured manual stick mapping.
 constexpr int ENCODER_RAW_POSITIVE_STEP_SIGN[2] = {-1, 1};
 int axisSlewStepSign(bool pitch) {
     const unsigned index = pitch ? 1 : 0;
@@ -146,6 +146,13 @@ int axisSlewStepSign(bool pitch) {
 }
 int axisSlewStepDirection(double error, bool pitch) {
     return (error > 0 ? 1 : -1) * axisSlewStepSign(pitch);
+}
+int manualStepDirection(double request, bool pitch) {
+    // Configured pitch shares the UP-positive convention with GOTO/LEVEL/TRACK.
+    // Geometry remains usable without a fresh encoder or a captured zero;
+    // unconfigured manual recovery retains its legacy mapping. Yaw is unchanged.
+    return pitch && encoderReferences[1].degreesPerRevolution != 0
+        ? axisSlewStepDirection(request, true) : stepDirection(request, pitch);
 }
 int32_t axisPrecisionCorrectionSteps(double error, bool confirmed, bool pitch) {
     // Keep the existing burst magnitude/caps; all measured-position control

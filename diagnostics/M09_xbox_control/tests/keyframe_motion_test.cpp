@@ -56,6 +56,7 @@ int main(int argc, char **argv) {
     CHECK(epoch != 0);
     CHECK(Serial.output.find("yaw_steps=0 pitch_steps=0 carriage_steps=0") != std::string::npos);
     CHECK(Serial.output.find("unhomed=YES") != std::string::npos);
+    CHECK(Serial.output.find("keymove_planner=1 keymove_speed_hz=2000/2400/2000 keymove_accel=2000/2400/2000 keymove_min_ms=1000 keymove_max_ms=60000") != std::string::npos);
     if (scenario == "snapshot") {
         command("JOG 0 0 0"); command("JOG 100 100 100");
         command("SNAP 4");
@@ -82,6 +83,13 @@ int main(int argc, char **argv) {
         CHECK(Serial.output.find("axis=pitch requested_ms=1000") != std::string::npos);
         CHECK(Serial.output.find("axis=carriage requested_ms=1000") != std::string::npos);
         CHECK(Serial.output.find("min_ms=") != std::string::npos);
+        keymove(epoch, "-1065 60 -625", 1250, 30);
+        CHECK(simulated::commands.empty() && commandIdle() && stopped());
+        CHECK(Serial.output.find("axis=yaw requested_ms=1250 displacement=-1065 cap_hz=2000 accel=2000 min_ms=1460") != std::string::npos);
+        keymove(epoch, "-1065 60 -625", 1468, 31);
+        CHECK(keyframeActive && simulated::commands.size() == 3);
+        finishMove();
+        CHECK(Serial.output.find("KEYMOVE RESULT id=31 status=PASS") != std::string::npos);
     } else if (scenario == "admission") {
         pitchReady = referenceSet = northUsable = false;
         Wire.encoder.present = Wire1.encoder.present = false;

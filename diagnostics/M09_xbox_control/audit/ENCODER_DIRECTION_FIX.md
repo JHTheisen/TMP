@@ -1,5 +1,10 @@
 # Encoder direction regression — 2026-10-08
 
+**2026-11-11 pitch update:** the rebuilt cradle requires a positive pitch scale
+and configured manual pitch now shares the automatic direction convention.
+The negative pitch scale described below is historical; see
+[remount evidence and verification](PITCH_REMOUNT_20261111.md).
+
 **2026-10-28: the yaw polarity below is historical and superseded for the current
 mount.** The latest powered log establishes negative FAS steps increasing yaw.
 See [current yaw investigation and verification](YAW_DIRECTION_FIX_20261028.md).

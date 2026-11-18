@@ -82,6 +82,7 @@ class AutoUiTests(unittest.TestCase):
             axes = [0.0] * 6
             completion = None
             outcome = "PASS"
+            reject_keymove = False
             motion_duration = .2
             closed = False
             @property
@@ -105,8 +106,13 @@ class AutoUiTests(unittest.TestCase):
                 elif words[0] == "SNAP" and snapshots:
                     self.rx += (f"KEYFRAME_SNAPSHOT id={words[1]} epoch=42 yaw_steps={self.positions[0]} "
                                 f"pitch_steps={self.positions[1]} carriage_steps={self.positions[2]} "
-                                "heading=290 physical_pitch=-40 orientation_valid=YES orientation_age_ms=10 unhomed=YES\n").encode()
+                                "heading=290 physical_pitch=-40 orientation_valid=YES orientation_age_ms=10 unhomed=YES "
+                                "keymove_planner=1 keymove_speed_hz=2000/2400/2000 keymove_accel=2000/2400/2000 "
+                                "keymove_min_ms=1000 keymove_max_ms=60000\n").encode()
                 elif words[0] in ("KEYMOVE", "KEYRETURN"):
+                    if self.reject_keymove and words[0] == "KEYMOVE":
+                        self.rx += f"KEYMOVE REJECTED id={words[1]} reason=axis=yaw min_ms=1460 detail=duration too short\nM09 READY\n".encode()
+                        return len(data)
                     self.mode = "BUSY"
                     self.rx += f"KEYMOVE ACCEPTED id={words[1]} epoch=42 duration_ms={words[6] if len(words) == 7 else 200}\nM09 BUSY\n".encode()
                     self.completion = (clock.now + .2, words[1], tuple(int(value) for value in words[3:6]))
@@ -302,6 +308,27 @@ class AutoUiTests(unittest.TestCase):
         self.assertEqual(waypoints, [(127, -228, 314), (154, -255, 327), (181, -283, 341)])
         self.assertEqual(log.count("CAMERA_TRIGGER segment="), 3)
         self.assertIn("hook=EVENT_ONLY", log)
+        self.assertIsNone(auto.stepped)
+
+    def test_photo_rejection_requires_displacement_then_center_before_manual_rearm(self):
+        dashboard_type = xbox_control.OperatorDashboard
+        def create_dashboard(*args, **kwargs):
+            dashboard = dashboard_type(*args, **kwargs)
+            dashboard.show_photo = True
+            dashboard.focused_field = "photo_segments"
+            return dashboard
+        with mock.patch.object(xbox_control, "OperatorDashboard", side_effect=create_dashboard):
+            _, writes, _, auto, _, log = self.run_ui([
+                (.8, tap(4)), (1.1, tap(5)),
+                (1.7, lambda port: setattr(port, "reject_keymove", True)),
+                (1.8, [key(pygame.K_RETURN)]),
+                (3.0, lambda port: port.axes.__setitem__(0, .8)),
+                (3.2, lambda port: port.axes.__setitem__(0, 0))], until=4.2)
+        self.assertEqual(sum(data.startswith(b"KEYMOVE ") for _, data in writes), 1)
+        self.assertFalse(any(2.0 <= at < 3.69 and data.startswith(b"JOG ") for at, data in writes))
+        self.assertTrue(any(at >= 3.69 and data == b"JOG 0 0 0\n" for at, data in writes))
+        self.assertIn("waiting for a fresh stick displacement", log)
+        self.assertNotIn("CAMERA_TRIGGER", log)
         self.assertIsNone(auto.stepped)
 
     def test_joystick_takeover_cancels_photo_settle_before_exposure(self):

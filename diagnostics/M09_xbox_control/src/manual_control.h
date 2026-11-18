@@ -156,7 +156,7 @@ void serviceManualAxis(Axis &axis, ManualAxis &manual, uint32_t now) {
             failManualAxis(axis.motor, manual, name, "FastAccelStepper configuration rejected"); return;
         }
         if (!manual.direction) {
-            const int direction = stepDirection(manual.request, axis.pitch);
+            const int direction = manualStepDirection(manual.request, axis.pitch);
             const auto result = direction > 0 ? axis.motor->runForward() : axis.motor->runBackward();
             if (axis.pitch) tracePitchDirection("RUN", direction > 0 ? "runForward" : "runBackward", static_cast<int>(result));
             if (result != MOVE_OK) {

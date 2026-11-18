@@ -34,6 +34,7 @@ class ControlWorker:
         self.last_ui = clock()
         self.native_takeover = False
         self.native_abort = False
+        self.photo_timing = ""
         self.thread = threading.Thread(target=self._run, name="gimbal-control", daemon=True)
         self.thread.start()
 
@@ -124,10 +125,12 @@ class ControlWorker:
                 continue
             self.log.received(line, now)
             was_celestial = self.auto.action == "celestial"
+            was_photo = self.auto.stepped is not None
             self.session.receive(line, now)
             self.auto.receive(line, now)
             if (self.session.state == "fault" or line.startswith("M09_xbox_control:") or
-                    (was_celestial and self.auto.action != "celestial")):
+                    (was_celestial and self.auto.action != "celestial") or
+                    (was_photo and self.auto.stepped is None)):
                 # Drop stale motion, preserving operator safety commands. The
                 # GUI marks B as locally faulted before its X reaches the port;
                 # buffered telemetry must not swallow that unsent abort.
@@ -151,6 +154,10 @@ class ControlWorker:
     def _service(self):
         now = self.clock()
         self._receive(now)
+        if self.auto.photo_timing != self.photo_timing:
+            self.photo_timing = self.auto.photo_timing
+            if self.photo_timing:
+                self.log.event("PHOTO_TIMING", self.photo_timing)
         # Independent Xbox polling matters particularly inside Windows modal SDL
         # window operations. Neutral/focus loss never cancels an automatic mode.
         if self.safety_input is not None:

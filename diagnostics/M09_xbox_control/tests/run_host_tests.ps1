@@ -27,6 +27,13 @@ try {
     Run-Cases 'yaw_direction' @('manual_positive','manual_negative','positive','negative','wrap_positive','wrap_negative','saturn','stall','wrong_direction','abort')
     Run-Cases 'encoder_motion' @('bus_recovery','north','level','pose','alignment_stop','admission','references','protocol','no_step_substitution','wrap','goto','tracking','stop','takeover','disconnect','bad_magnet','worker_stale','blocked_foreground','lease','abort','stall','wrong_direction')
     Run-Cases 'encoder_direction' @('geometry','log_goto','yaw_positive_slew','pitch_positive_slew','yaw_negative_slew','pitch_negative_slew','yaw_positive_precision','yaw_negative_precision','pitch_positive_precision','pitch_negative_precision','yaw_positive_inverted','pitch_negative_inverted','yaw_positive_track','yaw_negative_track','pitch_positive_track','pitch_negative_track','wrong_wiring','mount_geometry','mount_pitch_positive_slew','mount_pitch_negative_slew','mount_pitch_positive_precision','mount_pitch_negative_precision','mount_pitch_positive_track','mount_pitch_negative_track','mount_level','mount_reference_limits')
+    foreach ($scenario in @('mount_manual_positive','mount_manual_negative','remount_stale_scale',
+            'rebuilt_manual_positive','rebuilt_manual_negative','rebuilt_manual_no_feedback',
+            'rebuilt_level_positive','rebuilt_level_negative','rebuilt_reference_limits',
+            'rebuilt_pitch_positive_feedforward','rebuilt_pitch_negative_feedforward')) {
+        & '.pio/host_tests/encoder_direction.exe' $scenario
+        if ($LASTEXITCODE -ne 0) { throw "Test failed: encoder_direction $scenario" }
+    }
     Run-Cases 'manual_integration' @('startup','admission','axes','rates','reverse','stop_without_encoders','missing_encoders','bad_magnet','no_orientation_limits','frozen_feedback','host_loss','malformed_lease','late_packet','blocked_main','slow_encoders','braking_timeout','axis_rejected','unexpected_stop','first_jog','idle_force_stop_recovery','long_manual','abort','axis_init','speed_init')
     Run-Cases 'pose_stop' @('angular','carriage','pending','repeat','timeout','stall','abort')
     Run-Cases 'manual_carriage' @('protocol','axes','reverse','rates','unbounded','sensor_independent','host_loss','braking_timeout','axis_rejected','delayed_start')

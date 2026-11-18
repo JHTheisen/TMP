@@ -7,12 +7,12 @@ encoder revolution**:
 
 ```bat
 set YAW_ENCODER_RATIO=1
-set PITCH_ENCODER_RATIO=-0.06666667
+set PITCH_ENCODER_RATIO=0.06666667
 ```
 
 Yaw is direct 1:1; pitch is approximately 1:15. The batch file passes these as
 `--yaw-encoder-ratio` and `--pitch-encoder-ratio`. The host multiplies each by 360,
-so firmware receives `ENCODER_CONFIG 360 -24.0000012` (approximately -24 degrees
+so firmware receives `ENCODER_CONFIG 360 24.0000012` (approximately +24 degrees
 per pitch encoder revolution). Location settings remain separate.
 
 The host sends STOP, waits for stopped READY and protocol-2 telemetry, sends the
@@ -23,10 +23,17 @@ you must still use SET NORTH and SET LEVEL after launch/reboot. No motor movemen
 or reference capture is part of automatic configuration.
 
 The configured signs follow the observed mount: yaw counts increase clockwise;
-pitch counts increase downward. Thus pitch uses a negative scale so physical
-upward motion increases the calibrated angle. The same signed scale also sets
-automatic motor direction and response checks; do not negate just the display. If you omit both CLI options, geometry
+on the rebuilt cradle, pitch counts increase upward (operator verified November 11).
+Pitch therefore uses a positive scale so upward motion increases the calibrated angle.
+The same signed scale also sets configured manual pitch direction, automatic
+motor direction and response checks; do not negate just the display. If you omit both CLI options, geometry
 can still be configured manually with F2 as described below.
+
+The earlier negative pitch scale was for the previous assembly. See the
+[remount investigation and physical checks](audit/PITCH_REMOUNT_20261111.md).
+Unconfigured manual pitch retains its legacy recovery direction; normal launch
+applies the configured scale before enabling controls. Encoder freshness and
+SET LEVEL are not required for manual travel.
 
 ## Firmware geometry units
 

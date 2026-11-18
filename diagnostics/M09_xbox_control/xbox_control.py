@@ -409,7 +409,7 @@ def main(argv=None):
                     failure_rearm = "await_move"
                     centered_since = None
                     takeover = False
-                    log.event("MANUAL_REARM", "unexpected celestial failure; waiting for a fresh stick displacement")
+                    log.event("MANUAL_REARM", auto.manual_rearm_reason + "; waiting for a fresh stick displacement")
                 session.auto_mode = auto.busy or encoder_setup.pending
                 centered = all(abs(raw[index]) <= args.deadband for index in (args.yaw_axis, args.pitch_axis, args.carriage_axis))
                 centered_since = (now if centered_since is None else centered_since) if centered else None

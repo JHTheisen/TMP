@@ -3,7 +3,8 @@ import threading
 import unittest
 from unittest import mock
 
-from auto_control import AutoSession
+from auto_control import AutoSession, Keyframe
+from stepped_playback import SteppedPlayback, PhotoSettings
 from control_worker import ControlWorker
 from encoder_setup import EncoderSetup
 from xbox_control import ManualSession
@@ -129,6 +130,21 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn(b"CELESTIAL_UPDATE 1 2 10 5\n", self.port.writes)
         with self.assertRaisesRegex(RuntimeError, "link lost"):
             self.worker.send(b"JOG 10 0 0\n")
+
+    def test_photo_rejection_discards_queued_jog_and_does_not_trigger_or_retry(self):
+        with self.worker.transaction():
+            frame = Keyframe(42, (0, 0, 0), "", "")
+            self.auto.stepped = SteppedPlayback(frame, frame, PhotoSettings(), 10)
+            self.auto.action, self.auto.purpose = "play_stepped", "photo"
+            self.auto.phase, self.auto.pending_id = "KEYMOVE_PENDING", 8
+            self.auto.last_rx = self.now
+            self.worker.send(b"JOG 100 0 0\n")
+            self.port.rx += b"KEYMOVE REJECTED id=8 reason=axis=yaw min_ms=1460\nM09 READY\n"
+        self.worker.synchronize()
+        self.assertNotIn(b"JOG 100 0 0\n", self.port.writes)
+        self.assertFalse(any(command.startswith(b"KEYMOVE") for command in self.port.writes))
+        self.assertEqual(self.auto.take_camera_events(), [])
+        self.assertTrue(self.auto.consume_manual_rearm_required())
 
     def test_firmware_abort_invalidates_queued_motion(self):
         self.tracking()
