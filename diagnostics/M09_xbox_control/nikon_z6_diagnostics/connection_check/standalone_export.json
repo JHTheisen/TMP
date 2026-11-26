@@ -1,0 +1,11 @@
+{
+  "command": [
+    "C:\\Program Files (x86)\\digiCamControl\\CameraControlCmd.exe",
+    "/export",
+    "C:\\Users\\jhthe\\Documents\\Arduino\\TMP\\diagnostics\\M09_xbox_control\\nikon_z6_diagnostics\\connection_check\\camera_properties.txt"
+  ],
+  "returncode": 0,
+  "stdout": "digiCamControl command line utility running\n\nNew Camera is connected ! Driver :Z 6\nExporting properties to: C:\\Users\\jhthe\\Documents\\Arduino\\TMP\\diagnostics\\M09_xbox_control\\nikon_z6_diagnostics\\connection_check\\camera_properties.txt\n",
+  "stderr": "",
+  "elapsed_ms": 4980.578
+}

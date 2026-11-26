@@ -1,0 +1,21 @@
+{
+  "status": "PREFLIGHT_BLOCKED_NO_CAPTURE",
+  "backend": "standalone",
+  "shutter_command_attempted": false,
+  "commands": [],
+  "python": "3.14.8 (tags/v3.14.8:8e6e75d, Sep 30 2026, 18:19:33) [MSC v.1944 64 bit (AMD64)]",
+  "physical_shutter_latency_ms": null,
+  "inventory": {
+    "clients": [],
+    "devices": [
+      {
+        "Status": "OK",
+        "Class": "WPD",
+        "FriendlyName": "Z 6",
+        "InstanceId": "USB\\VID_04B0&PID_0443\\0000003009376"
+      }
+    ]
+  },
+  "executable": null,
+  "error": "digiCamControl utility not found. Installation requires operator approval."
+}

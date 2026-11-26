@@ -91,8 +91,37 @@ roll. Calibration and feedback status remain live when diagnostics are frozen.
 Keyframes store generated yaw/pitch/carriage step counts and a boot/position epoch.
 They are not absolute encoder poses. Normal STOP preserves captures; reboot or a
 forced stop invalidates them. Continuous and stepped photo playback remain
-implemented. Stepped playback produces logged camera-trigger events; there is
-no physical shutter adapter in this project. Carriage is unhomed generated steps.
+implemented. Stepped playback now captures Nikon Z6 photographs through the
+already-running digiCamControl session. Carriage is unhomed generated steps.
+
+### Nikon stepped photography
+
+Open digiCamControl with the original Z6 selected and a timed shutter speed
+(Bulb/Time is not supported here). Its desktop Live View may remain open.
+Use the existing **Stepped photos** panel to set segments, **SETTLE DELAY**, and
+**AFTER CAPTURE**. Each waypoint requires a matching firmware PASS at the expected
+epoch/step positions and READY, then settles, captures without autofocus, waits
+for a verified transferred image, and waits the after-capture delay before moving.
+The camera's own release delay is independent; the host does not change or
+compensate for it. Displayed planned time excludes camera/exposure/transfer time.
+
+Camera USB/process/file operations run on a separate worker. Manual control,
+serial status polling, STOP and abort do not wait on the camera. Camera errors or
+timeouts cancel the photo sequence without retry and require the existing manual
+rearm gesture. STOP/takeover discards queued work and ignores late results; an
+already-issued exposure may still finish. Do not trigger other captures in DCC
+or on the camera during the sequence. Dry run never creates a camera worker.
+
+Images and per-shot JSON/command logs default to `logs/nikon_photos/` in unique
+folders. Optional host arguments are `--camera-exe <CameraControlRemoteCmd.exe>`,
+`--camera-output <directory>`, and `--camera-timeout <seconds>` (default 120,
+range 5–600, covers preflight/capture/transfer). A zero utility exit code alone
+does not release the next move: the verified diagnostic's new-file/EXIF and
+capture-event checks are reused. Clock mismatches need supporting DCC transfer
+events. No exposure settings or autofocus commands are sent.
+
+The shared camera service is available for future callers; celestial photography
+is not implemented. See [integration and physical checks](audit/NIKON_SHUTTER_INTEGRATION.md).
 
 LEVEL/NORTH return to the manually declared references. POSE/MOVE retain their
 existing planning and guarded first precision moves. Celestial pointing limits

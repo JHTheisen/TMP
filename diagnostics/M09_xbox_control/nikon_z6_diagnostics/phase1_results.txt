@@ -1,0 +1,82 @@
+NIKON Z6 PHASE 1 RESULTS - 24 November 2026
+
+RESULT: One Python-requested no-autofocus exposure successfully captured and verified.
+No existing tracked project file differs from baseline commit 957a912.
+
+DEVICE / DEPENDENCIES
+Original Nikon Z 6 (serial 3009376), USB VID_04B0/PID_0443, Windows WPD.
+Microsoft wpdmtp.inf driver 10.0.26100.9818 remains unchanged.
+ESP32 remains healthy on Silicon Labs CP210x COM9; no serial connection was opened.
+Existing Nikon Webcam Utility 1.1.1, OBS 32.2.2, Python 3.14.8 and .NET 4.8.
+Installed digiCamControl 2.1.7.0 from the official site's SourceForge link, after
+explicit user approval including its ProgramData folder permissions. No USB driver
+replacement or Nikon Remote SDK installation. Python diagnostic uses stdlib only.
+
+COMMUNICATION
+CameraControlCmd.exe /export connected and returned camera properties, exit 0.
+Read-only cold utility run took 4980.578 ms, including startup/discovery/export.
+CameraControlRemoteCmd.exe controls the running DCC GUI using its local named pipe.
+Remote list/get calls during final preflight took 83.594-106.757 ms.
+Standalone no-AF syntax: /capturenoaf (GUI must be closed).
+Remote no-AF syntax: /c "capturenoaf <output path>" /clean (GUI must be running).
+The successful shutter test used the remote utility; standalone shutter capture
+was not separately exercised, to avoid taking additional photographs.
+
+EXPOSURE / VERIFICATION
+Initial camera state was M/Bulb, f/14, ISO 100, RAW, exposure delay 2 sec.
+User chose to change the camera to a timed exposure. At capture: A, 2.5 sec,
+f/14, ISO 100, RAW, AF-S, exposure delay 2 sec. The script sent no exposure setters
+and requested CaptureNoAf. Before/after DCC camera-property snapshots match.
+Run: 20261124_121229_6cdb9beb
+Image: capture.nef, 28,168,404 bytes, original-Z6 EXIF, 2.5 sec, f/14, ISO 100.
+SHA256: e9592912eb50d1dedcb7241ffd555b2e6a82540d0b9b2218896e18fd61d3dfbf
+Camera object-added event and completed transfer corroborate actual capture.
+Bundled dcraw decoded the RAW successfully (one raw image); the decoded preview
+was visually inspected. DCC's current destination is PC-only; card storage was
+not claimed or tested. One command from Python was issued, with no retries.
+
+TIMING (one sample, not physical shutter lag)
+Command launch to utility return: 7163.064 ms (100 ms polling resolution).
+Command launch to first observed output file: 7060.921 ms.
+DCC log: new camera object after 6065.273 ms; transfer complete after 7027.273 ms.
+DCC logged transfer duration: 928 ms.
+These measurements include configured 2-sec delay, 2.5-sec exposure, processing,
+transfer and software overhead. Actual mechanical/electronic shutter lag is unknown.
+
+LIVE VIEW
+Desktop preview was visible before capture. DCC automatically restarted Live View
+at 12:12:38.094 after transferring the photo, within the same camera-control session.
+The preview was visible again afterward. This is coexistence with an exposure
+interruption, not uninterrupted video. DCC/Live View were left running.
+OBS simultaneous use was not tested; no need to access camera from two USB clients.
+
+ERRORS / DIAGNOSTIC FIXES
+- /clean still quotes scalar JSON responses; fixed serial-number parsing.
+- Camera EXIF clock was approximately 63 minutes ahead of PC. Initial strict
+  timestamp verification reported CAPTURE_UNVERIFIED. No second shot was taken.
+  The same file was reverified using the new-camera-object and transfer log,
+  then independently RAW-decoded. Original report.json is retained unchanged;
+  verification.json contains the corroborated successful result.
+- Live View startup logged Device MTP error code 201B for zoom property D1BD.
+  Nonfatal in this test: preview, no-AF capture, transfer and preview restart worked.
+- Diagnostic now refuses Bulb/Time in this single-shot workflow; it requires
+  a separate explicitly bounded bulb workflow. No camera clock adjustment was made.
+- This is a successful one-shot validation, not a reconnect/soak reliability test.
+
+REPEAT (takes another photograph):
+python nikon_z6_test.py --backend remote --capture
+Requires running DCC, original Z6 selected, timed exposure, and no competing capture.
+
+VERIFY THE EXISTING SHOT ONLY (no new capture):
+python nikon_z6_test.py --verify-run nikon_z6_diagnostics/20261124_121229_6cdb9beb
+
+FALLBACK
+The official Nikon Remote Module SDK supports the original Z6. It was not needed
+because digiCamControl successfully controlled this camera.
+
+REFERENCES
+https://digicamcontrol.com/learn/userguide/cmd
+https://digicamcontrol.com/learn/userguide/remoteutil
+https://digicamcontrol.com/learn/userguide/singlecmd
+https://mail.digicamcontrol.com/blog/news_2.1.1.0
+https://sdk.nikonimaging.com/information/en/

@@ -1,0 +1,22 @@
+{
+  "installer": "C:\\Users\\jhthe\\Documents\\Arduino\\TMP\\diagnostics\\M09_xbox_control\\nikon_z6_diagnostics\\installer\\digiCamControlsetup_2.1.7.0.exe",
+  "bytes": 90816530,
+  "sha256": "e1f47e28c5073fe190a77353af1496508cdce48f7390f516c666ad1ba365aecf",
+  "pe_header": "MZ",
+  "nsis_marker_present": false,
+  "source": "https://sourceforge.net/projects/digicamcontrol/files/digiCamControlsetup_2.1.7.0.exe/download",
+  "signature": "NotSigned",
+  "installation_attempt": "Completed with exit code 0 after explicit approval of shared-folder permissions",
+  "reason": "Resolved: user approval obtained; installation succeeded",
+  "capture_attempted": false,
+  "installer_type": "WiX Burn with embedded MSI, verified from actual package",
+  "firewall_concern_resolved": "Obsolete NSIS script does not apply. Actual MSI tables contain no firewall/driver installation action.",
+  "custom_actions": [
+    "WixUIValidatePath",
+    "WixUIPrintEula",
+    "MyAction",
+    "SetRightAction",
+    "PreventDowngrading"
+  ],
+  "permission_approval": "User explicitly approved Everyone FullControl on shared digiCamControl application data"
+}

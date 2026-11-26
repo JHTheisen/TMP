@@ -65,7 +65,7 @@ class SteppedPlayback:
         motion = self.motion_ms / 1000
         total = motion + self.settings.segments * (self.settings.settle_seconds + self.settings.post_seconds)
         return (f"Requested {self.requested_seconds:g}s motion; effective {motion:.3f}s; "
-                f"with photo delays {total:.3f}s (plus return/handshakes).")
+                f"with photo delays {total:.3f}s (plus captures/return/handshakes).")
 
     def target(self, n=None):
         """Next absolute generated-step waypoint; the last is exactly B."""

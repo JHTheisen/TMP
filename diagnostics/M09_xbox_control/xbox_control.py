@@ -8,6 +8,7 @@ from auto_control import AutoSession
 from operator_dashboard import OperatorDashboard
 from encoder_setup import EncoderSetup
 from control_worker import ControlWorker
+from nikon_camera import CameraWorker, NikonCamera
 from windows_controller import safety_reader
 
 SEND_INTERVAL = 0.020
@@ -238,6 +239,10 @@ def arguments(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="show all raw axes and commands; no serial access")
     parser.add_argument("--log-dir", default=str(Path(__file__).resolve().parent / "logs"),
                         help="directory for a new timestamped diagnostic log each run")
+    parser.add_argument("--camera-exe", help="path to digiCamControl CameraControlRemoteCmd.exe")
+    parser.add_argument("--camera-output", help="stepped photo directory (default: <log-dir>/nikon_photos)")
+    parser.add_argument("--camera-timeout", type=float, default=120.0,
+                        help="maximum camera preflight/capture/transfer wait in seconds; does not set exposure")
     parser.add_argument("--controller", type=int, default=0)
     parser.add_argument("--yaw-axis", type=int, default=0, help="left stick horizontal; verify with --dry-run")
     parser.add_argument("--pitch-axis", type=int, default=1, help="left stick vertical; verify with --dry-run")
@@ -263,6 +268,8 @@ def arguments(argv=None):
                             help="pygame button index; confirm button/hat events with --dry-run")
     parser.add_argument("--move-hat", type=int, default=0, help="D-pad hat index; confirm with --dry-run")
     args = parser.parse_args(argv)
+    if not math.isfinite(args.camera_timeout) or not 5 <= args.camera_timeout <= 600:
+        parser.error("--camera-timeout must be between 5 and 600 seconds")
     ratios = (args.yaw_encoder_ratio, args.pitch_encoder_ratio)
     if any(value is not None for value in ratios) and any(
             value is None or not math.isfinite(value) or not 0 < abs(value) <= 1 for value in ratios):
@@ -308,8 +315,10 @@ def main(argv=None):
     pygame = None
     port = None
     worker = None
+    camera = None
     session = ManualSession()
     auto = AutoSession()
+    auto.camera_timeout = args.camera_timeout
     encoder_setup = EncoderSetup() if args.dry_run else EncoderSetup(args.yaw_encoder_ratio, args.pitch_encoder_ratio)
     celestial_config = configure_celestial(args, auto)
     print(celestial_config)
@@ -344,9 +353,12 @@ def main(argv=None):
             port = serial.Serial(args.port, 115200, timeout=0, write_timeout=0.1)
             log.event("SERIAL", "opened")
         log.event("CONTROLLER", f"name={joystick.get_name()} axes={joystick.get_numaxes()}")
+        if not args.dry_run:
+            camera = CameraWorker(NikonCamera(args.camera_output or Path(args.log_dir) / "nikon_photos",
+                                             executable=args.camera_exe, timeout=args.camera_timeout))
         worker = ControlWorker(port, session, auto, encoder_setup, log,
                                clock=time.monotonic,
-                               safety_input=safety_reader(args.controller, args.deadband))
+                               safety_input=safety_reader(args.controller, args.deadband), camera=camera)
         def send(data, raw_command=False):
             # Age starts at this GUI input sample, not after potentially slow
             # command preparation/logging. Never relabel old input as fresh.
@@ -791,6 +803,8 @@ def main(argv=None):
                 log.exception("Communications cleanup failed")
         elif port is not None:
             port.close()  # Worker creation failed before any motion was submitted.
+        if camera is not None:
+            camera.close()
         auto.close()  # Invalidates optional astronomy work without waiting for its thread.
         if pygame is not None:
             try:

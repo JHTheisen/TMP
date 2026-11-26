@@ -1,0 +1,89 @@
+{
+  "status": "CAPTURE_UNVERIFIED",
+  "backend": "remote",
+  "shutter_command_attempted": true,
+  "commands": [
+    {
+      "command": [
+        "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+        "/c",
+        "list cameras",
+        "/clean"
+      ],
+      "returncode": 0,
+      "stdout": "digiCamControl remote command line utility (2.1.7.0, 3/25/2025 3:20:50 PM) running\n\n3009376\n",
+      "stderr": "",
+      "elapsed_ms": 106.757
+    },
+    {
+      "command": [
+        "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+        "/c",
+        "get camera",
+        "/clean"
+      ],
+      "returncode": 0,
+      "stdout": "digiCamControl remote command line utility (2.1.7.0, 3/25/2025 3:20:50 PM) running\n\n\"3009376\"\n",
+      "stderr": "",
+      "elapsed_ms": 83.594
+    },
+    {
+      "command": [
+        "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+        "/c",
+        "list camera",
+        "/clean"
+      ],
+      "returncode": 0,
+      "stdout": "digiCamControl remote command line utility (2.1.7.0, 3/25/2025 3:20:50 PM) running\n\ncamera.isonumber=100\ncamera.shutterspeed=2.5s\ncamera.whitebalance=Auto\ncamera.mode=A\ncamera.exposurecompensation=0.0\ncamera.compressionsetting=RAW\ncamera.exposuremeteringmode=Multi-pattern metering\ncamera.focusmode=AF-S\ncamera.liveviewimagezoomratio=All\ncamera.image_size=6048x4024\u0000\ncamera.raw_compression=Lossless compressed RAW\ncamera.burst_number=1\ncamera.still_capture_mode=Continuous high speed (CH)\ncamera.auto_iso=OFF\ncamera.flash=Normal synchronization\ncamera.long_exp_nr=OFF\ncamera.high_iso_nr=Normal\ncamera.exposure_delay_mode=2 sec\ncamera.lock=OFF\ncamera.raw_recording_bit_mode=14-bit recording\ncamera.color_space=sRGB\ncamera.fluorescent_light_type=White fluorescent lamp\ncamera.application_mode=OFF\ncamera.iso_auto_high_limit=51200\ncamera.center-weighted_area=8 mm\ncamera.ext._flash_compensation=0.0\ncamera.flash_sync_speed=1/320 sec. (auto FP)\ncamera.capture_area_crop=FX format (36x24)\ncamera.active_d-lighting=High\ncamera.hdrmode=OFF\ncamera.hdr_exposure_deviation=Auto\ncamera.hdr_intensity=Normal\ncamera.lens_sort=CPU lens mounted\ncamera.lock=OFF\ncamera.exposurestatus=-7\n",
+      "stderr": "",
+      "elapsed_ms": 93.375
+    },
+    {
+      "command": [
+        "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+        "/c",
+        "list camera",
+        "/clean"
+      ],
+      "returncode": 0,
+      "stdout": "digiCamControl remote command line utility (2.1.7.0, 3/25/2025 3:20:50 PM) running\n\ncamera.isonumber=100\ncamera.shutterspeed=2.5s\ncamera.whitebalance=Auto\ncamera.mode=A\ncamera.exposurecompensation=0.0\ncamera.compressionsetting=RAW\ncamera.exposuremeteringmode=Multi-pattern metering\ncamera.focusmode=AF-S\ncamera.liveviewimagezoomratio=All\ncamera.image_size=6048x4024\u0000\ncamera.raw_compression=Lossless compressed RAW\ncamera.burst_number=1\ncamera.still_capture_mode=Continuous high speed (CH)\ncamera.auto_iso=OFF\ncamera.flash=Normal synchronization\ncamera.long_exp_nr=OFF\ncamera.high_iso_nr=Normal\ncamera.exposure_delay_mode=2 sec\ncamera.lock=OFF\ncamera.raw_recording_bit_mode=14-bit recording\ncamera.color_space=sRGB\ncamera.fluorescent_light_type=White fluorescent lamp\ncamera.application_mode=OFF\ncamera.iso_auto_high_limit=51200\ncamera.center-weighted_area=8 mm\ncamera.ext._flash_compensation=0.0\ncamera.flash_sync_speed=1/320 sec. (auto FP)\ncamera.capture_area_crop=FX format (36x24)\ncamera.active_d-lighting=High\ncamera.hdrmode=OFF\ncamera.hdr_exposure_deviation=Auto\ncamera.hdr_intensity=Normal\ncamera.lens_sort=CPU lens mounted\ncamera.lock=OFF\ncamera.exposurestatus=-7\n",
+      "stderr": "",
+      "elapsed_ms": 93.334
+    }
+  ],
+  "python": "3.14.8 (tags/v3.14.8:8e6e75d, Sep 30 2026, 18:19:33) [MSC v.1944 64 bit (AMD64)]",
+  "physical_shutter_latency_ms": null,
+  "inventory": {
+    "clients": [
+      "CameraControl"
+    ],
+    "devices": [
+      {
+        "Status": "OK",
+        "Class": "WPD",
+        "FriendlyName": "Z 6",
+        "InstanceId": "USB\\VID_04B0&PID_0443\\0000003009376"
+      }
+    ]
+  },
+  "executable": "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+  "settings_before": "camera.isonumber=100\ncamera.shutterspeed=2.5s\ncamera.whitebalance=Auto\ncamera.mode=A\ncamera.exposurecompensation=0.0\ncamera.compressionsetting=RAW\ncamera.exposuremeteringmode=Multi-pattern metering\ncamera.focusmode=AF-S\ncamera.liveviewimagezoomratio=All\ncamera.image_size=6048x4024\u0000\ncamera.raw_compression=Lossless compressed RAW\ncamera.burst_number=1\ncamera.still_capture_mode=Continuous high speed (CH)\ncamera.auto_iso=OFF\ncamera.flash=Normal synchronization\ncamera.long_exp_nr=OFF\ncamera.high_iso_nr=Normal\ncamera.exposure_delay_mode=2 sec\ncamera.lock=OFF\ncamera.raw_recording_bit_mode=14-bit recording\ncamera.color_space=sRGB\ncamera.fluorescent_light_type=White fluorescent lamp\ncamera.application_mode=OFF\ncamera.iso_auto_high_limit=51200\ncamera.center-weighted_area=8 mm\ncamera.ext._flash_compensation=0.0\ncamera.flash_sync_speed=1/320 sec. (auto FP)\ncamera.capture_area_crop=FX format (36x24)\ncamera.active_d-lighting=High\ncamera.hdrmode=OFF\ncamera.hdr_exposure_deviation=Auto\ncamera.hdr_intensity=Normal\ncamera.lens_sort=CPU lens mounted\ncamera.lock=OFF\ncamera.exposurestatus=-7",
+  "capture_command": [
+    "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+    "/c",
+    "capturenoaf C:\\Users\\jhthe\\Documents\\Arduino\\TMP\\diagnostics\\M09_xbox_control\\nikon_z6_diagnostics\\20261124_121229_6cdb9beb\\capture",
+    "/clean"
+  ],
+  "capture_started_local": "2026-11-24T12:12:30.988727",
+  "first_image_seen_ms": 7060.921,
+  "command_return_ms": 7163.064,
+  "command_returncode": 0,
+  "images": [],
+  "file_verification_errors": {
+    "C:\\Users\\jhthe\\Documents\\Arduino\\TMP\\diagnostics\\M09_xbox_control\\nikon_z6_diagnostics\\20261124_121229_6cdb9beb\\capture.nef": "EXIF capture time outside test window; check camera clock"
+  },
+  "timing_note": "Host timings include scheduling, exposure/processing/transfer; not shutter lag.",
+  "settings_after": "camera.isonumber=100\ncamera.shutterspeed=2.5s\ncamera.whitebalance=Auto\ncamera.mode=A\ncamera.exposurecompensation=0.0\ncamera.compressionsetting=RAW\ncamera.exposuremeteringmode=Multi-pattern metering\ncamera.focusmode=AF-S\ncamera.liveviewimagezoomratio=All\ncamera.image_size=6048x4024\u0000\ncamera.raw_compression=Lossless compressed RAW\ncamera.burst_number=1\ncamera.still_capture_mode=Continuous high speed (CH)\ncamera.auto_iso=OFF\ncamera.flash=Normal synchronization\ncamera.long_exp_nr=OFF\ncamera.high_iso_nr=Normal\ncamera.exposure_delay_mode=2 sec\ncamera.lock=OFF\ncamera.raw_recording_bit_mode=14-bit recording\ncamera.color_space=sRGB\ncamera.fluorescent_light_type=White fluorescent lamp\ncamera.application_mode=OFF\ncamera.iso_auto_high_limit=51200\ncamera.center-weighted_area=8 mm\ncamera.ext._flash_compensation=0.0\ncamera.flash_sync_speed=1/320 sec. (auto FP)\ncamera.capture_area_crop=FX format (36x24)\ncamera.active_d-lighting=High\ncamera.hdrmode=OFF\ncamera.hdr_exposure_deviation=Auto\ncamera.hdr_intensity=Normal\ncamera.lens_sort=CPU lens mounted\ncamera.lock=OFF\ncamera.exposurestatus=-7",
+  "settings_snapshot_identical": true
+}

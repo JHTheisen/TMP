@@ -45,6 +45,8 @@ class AutoSession:
         self.stepped = None
         self.photo_timing = ""
         self.camera_events = []
+        self.camera_pending = None
+        self.camera_timeout = 120.0
         self.orientation_fields = {}
         self.orientation_received_at = None
 
@@ -188,6 +190,7 @@ class AutoSession:
     def cancel(self, now, reason="STOP sent; wait for READY."):
         self.stepped = None
         self.camera_events.clear()
+        self.camera_pending = None
         if self.celestial is not None:
             self.celestial.cancel()
         self.phase = "STOPPING"
@@ -275,6 +278,8 @@ class AutoSession:
             self._require_manual_rearm()
             note += "; photos canceled. Move sticks, then center for 0.5 s to rearm manual."
         self.stepped = None
+        self.camera_events.clear()
+        self.camera_pending = None
         if self.action == "celestial" and self.celestial is not None:
             self.celestial.cancel()
         self.phase = "FINISH_WAIT"
@@ -337,7 +342,7 @@ class AutoSession:
                 self.phase = "PHOTO_SETTLE"
                 self.settle_until = now + self.stepped.settings.settle_seconds
                 self.deadline = self.settle_until + 4.0
-                self.note = "Photo waypoint stopped; settling before camera event."
+                self.note = "Photo waypoint stopped; settling before exposure."
             elif self.phase in ("STOPPING", "FINISH_WAIT"):
                 self.phase = "READY"
                 self.deadline = None
@@ -512,17 +517,18 @@ class AutoSession:
             if now < self.settle_until:
                 return None
             if self.phase == "PHOTO_SETTLE":
-                self.camera_events.append(self.stepped.trigger(now))
-                self.phase = "PHOTO_POST"
-                self.settle_until = now + self.stepped.settings.post_seconds
-                self.deadline = self.settle_until + 4.0
-                self.note = f"Camera event {self.stepped.index}/{self.stepped.settings.segments}; motors stopped."
+                self.camera_pending = self.stepped.trigger(now)
+                self.camera_events.append(self.camera_pending)
+                self.phase = "PHOTO_CAPTURE"
+                self.settle_until = None
+                self.deadline = now + self.camera_timeout + 4.0
+                self.note = f"Capturing {self.stepped.index}/{self.stepped.settings.segments}; waiting for verified image, motors stopped."
                 return None
             if self.stepped.complete:
                 self.stepped = None
                 self.phase = "READY"
                 self.pending_id = self.purpose = self.continuation = self.action = self.deadline = None
-                self.note = "Stepped playback complete at B; photo events delivered."
+                self.note = "Stepped playback complete at B; all photographs verified."
                 return None
             self._prepare_photo_move(now)
         if self.action == "celestial":
@@ -575,11 +581,27 @@ class AutoSession:
     def take_camera_events(self):
         """Nonblocking hook: consume exposure requests only after a confirmed stop.
 
-        The default host logs these events. A future shutter adapter can consume
-        them without changing waypoint or ESP32 motion execution.
+        The serial owner submits these to the separate camera worker. Only a
+        matching completion may release PHOTO_CAPTURE and start the post delay.
         """
         events, self.camera_events = self.camera_events, []
         return events
+
+    def camera_completed(self, event, now, error=""):
+        """Ignore stale/duplicate completions after STOP, reset, takeover or a new run."""
+        if self.phase != "PHOTO_CAPTURE" or self.stepped is None or self.camera_pending is not event:
+            return False
+        self.camera_pending = None
+        if error:
+            self._finish("Camera failed: " + error)
+            self.deadline = now + 4.0
+            self.continuation = self._command("STOP")
+        else:
+            self.phase = "PHOTO_POST"
+            self.settle_until = now + self.stepped.settings.post_seconds
+            self.deadline = self.settle_until + 4.0
+            self.note = f"Photo {event.segment}/{event.segments} verified; post-capture delay, motors stopped."
+        return True
 
     def _describe_celestial(self, result):
         target = self.celestial.target

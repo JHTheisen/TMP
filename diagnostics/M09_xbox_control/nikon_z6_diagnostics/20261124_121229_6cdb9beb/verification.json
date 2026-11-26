@@ -1,0 +1,74 @@
+{
+  "status": "CAPTURE_VERIFIED",
+  "verification_only_no_new_capture": true,
+  "original_report": "C:\\Users\\jhthe\\Documents\\Arduino\\TMP\\diagnostics\\M09_xbox_control\\nikon_z6_diagnostics\\20261124_121229_6cdb9beb\\report.json",
+  "images": [
+    {
+      "path": "C:\\Users\\jhthe\\Documents\\Arduino\\TMP\\diagnostics\\M09_xbox_control\\nikon_z6_diagnostics\\20261124_121229_6cdb9beb\\capture.nef",
+      "bytes": 28168404,
+      "sha256": "e9592912eb50d1dedcb7241ffd555b2e6a82540d0b9b2218896e18fd61d3dfbf",
+      "exif": {
+        "make": "NIKON CORPORATION",
+        "model": "NIKON Z 6",
+        "exposure_seconds": 2.5,
+        "f_number": 14.0,
+        "iso": 100,
+        "datetime_original": "2026:11:24 13:15:10"
+      },
+      "camera_clock_matches": false,
+      "camera_clock_offset_from_command_seconds": 3759.011,
+      "verification": "new stable file, image header, Z6 EXIF, camera object and completed transfer log",
+      "transfer_evidence": {
+        "source": "C:\\ProgramData\\digiCamControl\\Log\\app.log",
+        "lines": [
+          "2026-11-24 12:12:37,054 [17]DEBUG DCC [(null)] - CONST_Event_ObjectAddedInSdramC101 L:",
+          "2026-11-24 12:12:37,058 [17]DEBUG DCC [(null)] - L:146",
+          "2026-11-24 12:12:37,058 [17]DEBUG DCC [(null)] - File nameDSC_0000.NEF",
+          "2026-11-24 12:12:37,059 [17]DEBUG DCC [(null)] - Photo transfer begin",
+          "2026-11-24 12:12:37,988 [17]DEBUG DCC [(null)] - Transfer time : .928 Speed :28.94 Mb/s",
+          "2026-11-24 12:12:38,015 [17]DEBUG DCC [(null)] - Window command received :Select_Image",
+          "2026-11-24 12:12:38,016 [17]DEBUG DCC [(null)] - Photo transfer done."
+        ]
+      }
+    }
+  ],
+  "command_return_ms": 7163.064,
+  "first_image_seen_ms": 7060.921,
+  "settings_snapshot_identical": true,
+  "physical_shutter_latency_ms": null,
+  "raw_decode": {
+    "tool": "C:\\Program Files (x86)\\digiCamControl\\dcraw.exe",
+    "arguments": [
+      "-T",
+      "-h",
+      "-q",
+      "0",
+      "capture.nef"
+    ],
+    "exit_code": 0,
+    "output": "capture.tiff",
+    "preview": "capture_preview.png",
+    "visually_checked": true,
+    "raw_image_count": 1
+  },
+  "live_view": {
+    "started_before_capture": "2026-11-24 12:12:09.649",
+    "automatically_restarted_after_capture": "2026-11-24 12:12:38.094",
+    "desktop_feed_observed_before_and_after": true,
+    "same_camera_session": true,
+    "continuous_uninterrupted_video": false
+  },
+  "capture_log_metrics_ms": {
+    "command_to_object_added": 6065.273,
+    "command_to_transfer_done": 7027.273,
+    "image_transfer_duration": 928.0,
+    "command_to_live_view_restart_done": 7105.273
+  },
+  "notes": [
+    "One Python-triggered exposure; earlier unrelated camera object in DCC log at 12:11:57 preceded our command.",
+    "Camera clock is approximately 63 minutes ahead; clock was not changed.",
+    "DCC logged MTP 201B when setting live-view zoom property D1BD; preview and capture nevertheless worked.",
+    "No ISO/aperture/shutter/exposure-mode setters or autofocus command were sent. User selected timed exposure on camera.",
+    "One successful capture verifies basic operation, not long-run reliability."
+  ]
+}

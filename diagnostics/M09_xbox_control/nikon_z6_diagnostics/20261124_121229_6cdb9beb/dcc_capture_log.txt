@@ -1,0 +1,16 @@
+2026-11-24 12:12:03,576 [1]DEBUG DCC [(null)] - Window command received :Zoom_Image_Fit
+2026-11-24 12:12:09,649 [30]DEBUG DCC [(null)] - LiveView: Liveview started
+2026-11-24 12:12:09,913 [30]DEBUG DCC [(null)] - LiveView: Liveview start done
+2026-11-24 12:12:09,977 [SetProperty thread LiveViewImageZoomRatio]DEBUG DCC [(null)] - Error set property :D1BD
+2026-11-24 12:12:10,200 [22]DEBUG DCC [(null)] - Window command received :LiveViewWnd_Show
+2026-11-24 12:12:10,303 [1]DEBUG DCC [(null)] - No translation for:AF_S|AF-S
+2026-11-24 12:12:37,054 [17]DEBUG DCC [(null)] - CONST_Event_ObjectAddedInSdramC101 L:
+2026-11-24 12:12:37,058 [17]DEBUG DCC [(null)] - L:146
+2026-11-24 12:12:37,058 [17]DEBUG DCC [(null)] - File nameDSC_0000.NEF
+2026-11-24 12:12:37,059 [17]DEBUG DCC [(null)] - Photo transfer begin
+2026-11-24 12:12:37,988 [17]DEBUG DCC [(null)] - Transfer time : .928 Speed :28.94 Mb/s
+2026-11-24 12:12:38,015 [17]DEBUG DCC [(null)] - Window command received :Select_Image
+2026-11-24 12:12:38,016 [17]DEBUG DCC [(null)] - Photo transfer done.
+2026-11-24 12:12:38,089 [31]DEBUG DCC [(null)] - LiveView: Liveview started
+2026-11-24 12:12:38,094 [31]DEBUG DCC [(null)] - LiveView: Liveview start done
+2026-11-24 12:12:39,678 [1]DEBUG DCC [(null)] - Window command received :Zoom_Image_Fit

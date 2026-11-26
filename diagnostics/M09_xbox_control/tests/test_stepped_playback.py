@@ -53,13 +53,16 @@ class PhotoPlaybackTests(unittest.TestCase):
                              (segment, 8, 42, target))
             self.assertIsNone(auto.frame(now + 1.8))
             self.assertEqual(auto.take_camera_events(), [])
-            now += 1.82
+            self.assertEqual(auto.phase, "PHOTO_CAPTURE")
+            self.assertTrue(auto.camera_completed(events[0], now + 1.81))
+            self.assertIsNone(auto.frame(now + 2.30))
+            now += 2.32
         self.assertIsNone(auto.frame(now))
         self.assertEqual(auto.phase, "READY")
         self.assertFalse(auto.busy)
 
     def test_stop_abort_and_takeover_discard_pending_photos(self):
-        for phase in ("KEYMOVE_PREPARED", "KEYMOVE_ACTIVE", "PHOTO_READY_WAIT", "PHOTO_SETTLE", "PHOTO_POST"):
+        for phase in ("KEYMOVE_PREPARED", "KEYMOVE_ACTIVE", "PHOTO_READY_WAIT", "PHOTO_SETTLE", "PHOTO_CAPTURE", "PHOTO_POST"):
             for reason in ("STOP", "joystick takeover", "abort"):
                 with self.subTest(phase=phase, reason=reason):
                     auto = self.start()
@@ -73,6 +76,61 @@ class PhotoPlaybackTests(unittest.TestCase):
                     self.assertIsNone(auto.frame(2))
                     self.assertEqual(auto.take_camera_events(), [])
                     self.assertIsNone(auto.stepped)
+
+    def test_long_capture_does_not_advance_on_ready_or_elapsed_post_delay(self):
+        auto = self.start(PhotoSettings(2, 0, .5))
+        self.arrive(auto, .4)
+        auto.frame(.71)
+        event, = auto.take_camera_events()
+        for now in range(1, 21):
+            auto.receive("M09 READY", now)
+            self.assertIsNone(auto.frame(now))
+            self.assertEqual(auto.phase, "PHOTO_CAPTURE")
+            self.assertEqual(auto.take_camera_events(), [])
+        self.assertTrue(auto.camera_completed(event, 20))
+        self.assertFalse(auto.camera_completed(event, 20.1))
+        self.assertIsNone(auto.frame(20.49))
+        self.assertTrue(auto.frame(20.5).startswith(b"KEYMOVE "))
+
+    def test_failed_capture_stops_requires_rearm_and_never_advances(self):
+        auto = self.start(PhotoSettings(2, 0, 0))
+        self.arrive(auto, .4)
+        auto.frame(.71)
+        event, = auto.take_camera_events()
+        self.assertTrue(auto.camera_completed(event, .8, "transfer timeout"))
+        self.assertEqual(auto.frame(.81), b"STOP\n")
+        self.assertTrue(auto.consume_manual_rearm_required())
+        self.assertIsNone(auto.stepped)
+        auto.receive("M09 READY", .9)
+        self.assertIsNone(auto.frame(1))
+
+    def test_canceled_and_prior_sequence_completions_are_ignored(self):
+        auto = self.start(PhotoSettings(2, 0, 0))
+        self.arrive(auto, .4)
+        auto.frame(.71)
+        old, = auto.take_camera_events()
+        auto.cancel(.8)
+        self.assertFalse(auto.camera_completed(old, .9))
+        newer = self.start(PhotoSettings(2, 0, 0))
+        self.arrive(newer, .4)
+        newer.frame(.71)
+        # Even equivalent fields from a different sequence are not its request.
+        self.assertFalse(newer.camera_completed(old, .9))
+        self.assertEqual(newer.phase, "PHOTO_CAPTURE")
+
+    def test_capture_timeout_and_telemetry_loss_ignore_late_success(self):
+        for telemetry in (True, False):
+            auto = self.start(PhotoSettings(2, 0, 0))
+            auto.camera_timeout = 5
+            self.arrive(auto, .4)
+            auto.frame(.71)
+            event, = auto.take_camera_events()
+            now = 10 if telemetry else 4
+            if telemetry:
+                auto.receive("M09 READY", now)
+            self.assertEqual(auto.frame(now), b"STOP\n")
+            self.assertFalse(auto.camera_completed(event, now + .1))
+            self.assertTrue(auto.consume_manual_rearm_required())
 
     def test_wrong_endpoint_or_epoch_never_exposes(self):
         for suffix in ("epoch=42 yaw_steps=999 pitch_steps=-30 carriage_steps=35",

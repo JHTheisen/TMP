@@ -1,0 +1,48 @@
+{
+  "status": "PREFLIGHT_BLOCKED_NO_CAPTURE",
+  "backend": "remote",
+  "shutter_command_attempted": false,
+  "commands": [
+    {
+      "command": [
+        "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+        "/c",
+        "list cameras",
+        "/clean"
+      ],
+      "returncode": 0,
+      "stdout": "digiCamControl remote command line utility (2.1.7.0, 3/25/2025 3:20:50 PM) running\n\n3009376\n",
+      "stderr": "",
+      "elapsed_ms": 165.923
+    },
+    {
+      "command": [
+        "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+        "/c",
+        "get camera",
+        "/clean"
+      ],
+      "returncode": 0,
+      "stdout": "digiCamControl remote command line utility (2.1.7.0, 3/25/2025 3:20:50 PM) running\n\n\"3009376\"\n",
+      "stderr": "",
+      "elapsed_ms": 79.266
+    }
+  ],
+  "python": "3.14.8 (tags/v3.14.8:8e6e75d, Sep 30 2026, 18:19:33) [MSC v.1944 64 bit (AMD64)]",
+  "physical_shutter_latency_ms": null,
+  "inventory": {
+    "clients": [
+      "CameraControl"
+    ],
+    "devices": [
+      {
+        "Status": "OK",
+        "Class": "WPD",
+        "FriendlyName": "Z 6",
+        "InstanceId": "USB\\VID_04B0&PID_0443\\0000003009376"
+      }
+    ]
+  },
+  "executable": "C:\\Program Files (x86)\\digiCamControl\\CameraControlRemoteCmd.exe",
+  "error": "DCC camera selection does not uniquely match the USB Z6"
+}

@@ -1,0 +1,57 @@
+[7530:2D20][2026-11-24T12:09:16]i001: Burn v3.14.0.6526, Windows v10.0 (Build 26300: Service Pack 0), path: C:\Users\jhthe\AppData\Local\Temp\{13960602-1B84-48FC-A184-9F75BEF09B82}\.cr\digiCamControlsetup_2.1.7.0.exe
+[7530:2D20][2026-11-24T12:09:16]i009: Command Line: '-burn.clean.room=C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\digiCamControlsetup_2.1.7.0.exe -burn.filehandle.attached=764 -burn.filehandle.self=768 /install /quiet /norestart /log C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\install.log'
+[7530:2D20][2026-11-24T12:09:16]i000: Setting string variable 'WixBundleOriginalSource' to value 'C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\digiCamControlsetup_2.1.7.0.exe'
+[7530:2D20][2026-11-24T12:09:16]i000: Setting string variable 'WixBundleOriginalSourceFolder' to value 'C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\'
+[7530:2D20][2026-11-24T12:09:16]i000: Setting string variable 'WixBundleLog' to value 'C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\install.log'
+[7530:2D20][2026-11-24T12:09:16]i000: Setting string variable 'WixBundleName' to value 'digiCamControl'
+[7530:2D20][2026-11-24T12:09:16]i000: Unsetting variable 'WixBundleManufacturer'
+[7530:283C][2026-11-24T12:09:16]i000: Setting numeric variable 'WixStdBALanguageId' to value 1033
+[7530:283C][2026-11-24T12:09:16]i000: Setting version variable 'WixBundleFileVersion' to value '2.1.7.0'
+[7530:2D20][2026-11-24T12:09:16]i100: Detect begin, 1 packages
+[7530:2D20][2026-11-24T12:09:16]i101: Detected package: MyProductPackageId, state: Absent, cached: None
+[7530:2D20][2026-11-24T12:09:16]i199: Detect complete, result: 0x0
+[7530:2D20][2026-11-24T12:09:16]i200: Plan begin, 1 packages, action: Install
+[7530:2D20][2026-11-24T12:09:16]i000: Setting string variable 'WixBundleRollbackLog_MyProductPackageId' to value 'C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\install_000_MyProductPackageId_rollback.log'
+[7530:2D20][2026-11-24T12:09:16]i000: Setting string variable 'WixBundleLog_MyProductPackageId' to value 'C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\install_000_MyProductPackageId.log'
+[7530:2D20][2026-11-24T12:09:16]i201: Planned package: MyProductPackageId, state: Absent, default requested: Present, ba requested: Present, execute: Install, rollback: Uninstall, cache: Yes, uncache: No, dependency: Register
+[7530:2D20][2026-11-24T12:09:16]i299: Plan complete, result: 0x0
+[7530:2D20][2026-11-24T12:09:16]i300: Apply begin
+[7530:2D20][2026-11-24T12:09:16]i010: Launching elevated engine process.
+[7530:2D20][2026-11-24T12:09:32]i011: Launched elevated engine process.
+[7530:2D20][2026-11-24T12:09:33]i012: Connected to elevated engine.
+[3664:7500][2026-11-24T12:09:33]i358: Pausing automatic updates.
+[3664:7500][2026-11-24T12:09:33]i359: Paused automatic updates.
+[3664:7500][2026-11-24T12:09:33]i360: Creating a system restore point.
+[3664:7500][2026-11-24T12:09:48]i361: Created a system restore point.
+[3664:7500][2026-11-24T12:09:48]i370: Session begin, registration key: SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{c33d2323-4e2f-4b42-92a7-9f89f14ea398}, options: 0x7, disable resume: No
+[3664:7500][2026-11-24T12:09:48]i000: Caching bundle from: 'C:\Users\jhthe\AppData\Local\Temp\{FEF884B3-DE37-4C24-ADFB-6CB948F73BCC}\.be\digiCamControlsetup_2.1.7.0.exe' to: 'C:\ProgramData\Package Cache\{c33d2323-4e2f-4b42-92a7-9f89f14ea398}\digiCamControlsetup_2.1.7.0.exe'
+[3664:7500][2026-11-24T12:09:48]i000: Unsetting variable 'WixBundleManufacturer'
+[3664:7500][2026-11-24T12:09:48]i320: Registering bundle dependency provider: {c33d2323-4e2f-4b42-92a7-9f89f14ea398}, version: 2.1.7.0
+[3664:7500][2026-11-24T12:09:48]i371: Updating session, registration key: SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{c33d2323-4e2f-4b42-92a7-9f89f14ea398}, resume: Active, restart initiated: No, disable resume: No
+[3664:0FD4][2026-11-24T12:09:49]i305: Verified acquired payload: MyProductPackageId at path: C:\ProgramData\Package Cache\.unverified\MyProductPackageId, moving to: C:\ProgramData\Package Cache\{19D12628-7654-4354-A305-9AB0B33A6677}v2.1.7.0\digiCamControlsetup_2.1.7.0.msi.
+[3664:7500][2026-11-24T12:09:49]i323: Registering package dependency provider: {19D12628-7654-4354-A305-9AB0B33A6677}, version: 2.1.7.0, package: MyProductPackageId
+[3664:7500][2026-11-24T12:09:49]i301: Applying execute package: MyProductPackageId, action: Install, path: C:\ProgramData\Package Cache\{19D12628-7654-4354-A305-9AB0B33A6677}v2.1.7.0\digiCamControlsetup_2.1.7.0.msi, arguments: ' MSIFASTINSTALL="7" WIXBUNDLEORIGINALSOURCE="C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\digiCamControlsetup_2.1.7.0.exe"'
+[7530:2D20][2026-11-24T12:09:53]i319: Applied execute package: MyProductPackageId, result: 0x0, restart: None
+[3664:7500][2026-11-24T12:09:53]i325: Registering dependency: {c33d2323-4e2f-4b42-92a7-9f89f14ea398} on package provider: {19D12628-7654-4354-A305-9AB0B33A6677}, package: MyProductPackageId
+[3664:7500][2026-11-24T12:09:53]i372: Session end, registration key: SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{c33d2323-4e2f-4b42-92a7-9f89f14ea398}, resume: ARP, restart: None, disable resume: No
+[3664:7500][2026-11-24T12:09:53]i371: Updating session, registration key: SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{c33d2323-4e2f-4b42-92a7-9f89f14ea398}, resume: ARP, restart initiated: No, disable resume: No
+[7530:2D20][2026-11-24T12:09:53]i399: Apply complete, result: 0x0, restart: None, ba requested restart:  No
+[7530:2D20][2026-11-24T12:09:53]i500: Shutting down, exit code: 0x0
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleAction = 5
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleElevated = 1
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleFileVersion = 2.1.7.0
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleInstalled = 0
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleLog = C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\install.log
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleLog_MyProductPackageId = C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\install_000_MyProductPackageId.log
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleName = digiCamControl
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleOriginalSource = C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\digiCamControlsetup_2.1.7.0.exe
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleOriginalSourceFolder = C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleProviderKey = {c33d2323-4e2f-4b42-92a7-9f89f14ea398}
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleRollbackLog_MyProductPackageId = C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\install_000_MyProductPackageId_rollback.log
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleSourceProcessFolder = C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleSourceProcessPath = C:\Users\jhthe\Documents\Arduino\TMP\diagnostics\M09_xbox_control\nikon_z6_diagnostics\installer\digiCamControlsetup_2.1.7.0.exe
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleTag = 
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleUILevel = 2
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixBundleVersion = 2.1.7.0
+[7530:2D20][2026-11-24T12:09:53]i410: Variable: WixStdBALanguageId = 1033
+[7530:2D20][2026-11-24T12:09:54]i007: Exit code: 0x0, restarting: No

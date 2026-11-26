@@ -15,10 +15,12 @@ class ControlWorker:
     COMMAND_MAX_AGE = .250
 
     def __init__(self, port, session, auto, encoder_setup, log, *, clock=time.monotonic,
-                 safety_input=None):
+                 safety_input=None, camera=None):
         self.port, self.session, self.auto = port, session, auto
         self.encoder_setup, self.log, self.clock = encoder_setup, log, clock
         self.safety_input = safety_input
+        self.camera = camera
+        self.camera_event = None
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.condition = threading.Condition(self.lock)
@@ -67,6 +69,10 @@ class ControlWorker:
     def send(self, data, raw_command=False, *, created_at=None):
         with self.lock:
             self.check()
+            if data.strip() in (b"STOP", b"X") and self.camera_event is not None:
+                self.camera.cancel(self.camera_event)
+                if self.auto.stepped is not None:
+                    self.auto.cancel(self.clock(), "Photography canceled; an issued exposure may still finish.")
             # STOP/abort are barriers: earlier unsent movement cannot follow them.
             if data.strip() == b"STOP":
                 # A later STOP in the same UI batch must not downgrade a B/X
@@ -203,11 +209,41 @@ class ControlWorker:
             if command is not None:
                 self.log.event("AUTO_TX", repr(command))
                 self._write(command)
+            # frame() first applies telemetry/deadline faults. Late camera
+            # results must never win over a STOP, abort, reset or lost link.
+            if self.camera is not None:
+                if self.camera_event is not None and self.auto.camera_pending is not self.camera_event:
+                    self.camera.cancel(self.camera_event)
+                    self.camera_event = None
+                result = self.camera.poll()
+                if result is not None:
+                    error = result.error or ("No verified image returned" if not result.images else "")
+                    accepted = self.auto.camera_completed(result.request, now, error)
+                    self.log.event("CAMERA_RESULT", f"accepted={accepted} error={error!r} report={result.report_path} images={result.images}")
+                    if result.request is self.camera_event:
+                        self.camera_event = None
+                    if accepted and error:
+                        self._drop_queued_motion()
             for event in self.auto.take_camera_events():
-                self.log.event("CAMERA_TRIGGER", f"segment={event.segment}/{event.segments} epoch={event.epoch} steps={event.steps} at={event.requested_at:.3f} hook=EVENT_ONLY")
+                self.log.event("CAMERA_TRIGGER", f"segment={event.segment}/{event.segments} epoch={event.epoch} steps={event.steps} at={event.requested_at:.3f} hook=NIKON_DCC")
+                error = "Camera unavailable or previous capture still draining; no retry"
+                try:
+                    submitted = self.camera is not None and self.camera.submit(event)
+                except Exception as failure:
+                    submitted, error = False, f"Camera submission failed: {failure}"
+                if not submitted:
+                    self.auto.camera_completed(event, now, error)
+                    self._drop_queued_motion()
+                else:
+                    self.camera_event = event
         if self.port is not None and now >= self.next_status:
             self._write(b"STATUS\n")
             self.next_status = now + .5
+
+    def _drop_queued_motion(self):
+        safe = [entry for entry in self.commands if entry[1].strip() in (b"X", b"STOP", b"STATUS")]
+        self.commands.clear()
+        self.commands.extend(safe)
 
     def _run(self):
         try:
@@ -229,6 +265,8 @@ class ControlWorker:
                 self.log.exception("Communications worker stopped")
                 self.condition.notify_all()
         finally:
+            if self.camera is not None:
+                self.camera.close()
             # No retries of motion after a failed read/write. If STOP cannot be
             # delivered, the unchanged firmware lease is the final interlock.
             if self.port is not None:
@@ -247,6 +285,8 @@ class ControlWorker:
             self.abort = self.abort or abort
             self.closed = True
             self.commands.clear()
+            if self.camera is not None:
+                self.camera.close()
         self.wake.set()
         self.thread.join(1)
         if self.thread.is_alive():

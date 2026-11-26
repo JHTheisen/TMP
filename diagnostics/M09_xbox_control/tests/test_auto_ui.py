@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pygame
 import serial
 import xbox_control
+from nikon_camera import CaptureResult
 
 
 def button(value, up=False):
@@ -74,6 +75,20 @@ class AutoUiTests(unittest.TestCase):
         session = xbox_control.ManualSession()
         auto = xbox_control.AutoSession()
         writes, frames, rendered = [], [], []
+
+        class FakeCamera:
+            """Deterministic completion mailbox; no camera software/USB in UI tests."""
+            result = None
+            def submit(self, request):
+                self.result = CaptureResult(request, images=("fixture.nef",))
+                return True
+            def poll(self):
+                result, self.result = self.result, None
+                return result
+            def cancel(self, request):
+                self.result = None
+            def close(self):
+                self.result = None
 
         class Port:
             rx = b""
@@ -191,10 +206,12 @@ class AutoUiTests(unittest.TestCase):
              mock.patch.object(serial, "Serial", return_value=port) as opener, \
              mock.patch.object(xbox_control, "ManualSession", return_value=session), \
              mock.patch.object(xbox_control, "AutoSession", return_value=auto), \
+             mock.patch.object(xbox_control, "CameraWorker", return_value=FakeCamera()) as camera_factory, \
              mock.patch.object(xbox_control, "time", clock):
             result = xbox_control.main((["--dry-run"] if dry_run else []) + ["--log-dir", folder])
             log = next(Path(folder).glob("*.log")).read_text(encoding="utf-8")
         if dry_run:
+            camera_factory.assert_not_called()
             opener.assert_not_called()
             self.assertEqual(writes, [])
         else:
@@ -307,7 +324,8 @@ class AutoUiTests(unittest.TestCase):
         waypoints = [tuple(map(int, data.split()[3:6])) for _, data in writes if data.startswith(b"KEYMOVE ")]
         self.assertEqual(waypoints, [(127, -228, 314), (154, -255, 327), (181, -283, 341)])
         self.assertEqual(log.count("CAMERA_TRIGGER segment="), 3)
-        self.assertIn("hook=EVENT_ONLY", log)
+        self.assertIn("hook=NIKON_DCC", log)
+        self.assertEqual(log.count("CAMERA_RESULT accepted=True"), 3)
         self.assertIsNone(auto.stepped)
 
     def test_photo_rejection_requires_displacement_then_center_before_manual_rearm(self):

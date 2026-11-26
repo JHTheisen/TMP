@@ -1,5 +1,6 @@
 """Scheduler safety tests: no SDL, motors, or actual serial devices."""
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -8,6 +9,7 @@ from stepped_playback import SteppedPlayback, PhotoSettings
 from control_worker import ControlWorker
 from encoder_setup import EncoderSetup
 from xbox_control import ManualSession
+from nikon_camera import CameraWorker, CaptureResult
 
 
 class Port:
@@ -166,6 +168,75 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(self.auto.action)
         with self.assertRaisesRegex(RuntimeError, "Incomplete serial write"):
             self.worker.synchronize()
+
+    def photo_ready(self, camera):
+        with self.worker.transaction():
+            frame = Keyframe(42, (0, 0, 0), "", "")
+            self.auto.stepped = SteppedPlayback(frame, frame, PhotoSettings(1, 0, .5), 10)
+            self.auto.stepped.last_target = frame.steps
+            self.auto.action, self.auto.purpose = "play_stepped", "photo"
+            self.auto.phase = "PHOTO_SETTLE"
+            self.auto.settle_until = self.auto.last_rx = self.now
+            self.worker.camera = camera
+        self.worker.synchronize()
+
+    def test_camera_blocks_only_its_worker_while_serial_status_and_abort_continue(self):
+        entered, release = threading.Event(), threading.Event()
+        canceled = []
+        class Backend:
+            def capture(self, request, token):
+                canceled.append(token)
+                entered.set()
+                release.wait(2)
+                return CaptureResult(request, images=("fixture.nef",))
+        camera = CameraWorker(Backend())
+        self.addCleanup(release.set)
+        self.photo_ready(camera)
+        self.assertTrue(entered.wait(1))
+        statuses = self.port.writes.count(b"STATUS\n")
+        for _ in range(8):
+            self.now += .6
+            self.worker.synchronize()
+        self.assertGreater(self.port.writes.count(b"STATUS\n"), statuses)
+        self.assertEqual(self.auto.phase, "PHOTO_CAPTURE")
+        self.assertFalse(any(command.startswith(b"KEYMOVE") for command in self.port.writes))
+        self.safety = "abort"
+        self.worker.synchronize()
+        self.assertIn(b"X\n", self.port.writes)
+        self.assertEqual(self.auto.phase, "FAULT")
+        self.assertTrue(canceled[0].is_set())
+        release.set()
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            self.worker.synchronize()
+            if any(call.args[0] == "CAMERA_RESULT" for call in self.worker.log.event.call_args_list):
+                break
+            time.sleep(.005)
+        self.assertTrue(any(call.args[0] == "CAMERA_RESULT" and "accepted=False" in call.args[1]
+                            for call in self.worker.log.event.call_args_list))
+        self.assertEqual(self.auto.phase, "FAULT")
+        self.assertFalse(any(command.startswith(b"KEYMOVE") for command in self.port.writes))
+
+    def test_missing_camera_fails_photo_only_and_sends_stop(self):
+        self.photo_ready(None)
+        self.worker.synchronize()
+        self.assertIsNone(self.auto.stepped)
+        self.assertTrue(self.auto.consume_manual_rearm_required())
+        self.assertIn(b"STOP\n", self.port.writes)
+        self.assertIsNone(self.worker.error)
+
+    def test_stop_cancels_pending_camera_immediately(self):
+        camera = mock.Mock()
+        camera.poll.return_value = None
+        camera.submit.return_value = True
+        self.photo_ready(camera)
+        event = self.worker.camera_event
+        self.assertIsNotNone(event)
+        self.worker.send(b"STOP\n")
+        camera.cancel.assert_called_with(event)
+        self.assertIsNone(self.auto.camera_pending)
+        self.worker.synchronize()
+        self.assertIn(b"STOP\n", self.port.writes)
 
     def test_independent_neutral_takeover_and_b_abort_during_gui_pause(self):
         self.tracking()
