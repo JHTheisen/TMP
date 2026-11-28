@@ -100,6 +100,33 @@ class WorkerTests(unittest.TestCase):
         self.assertIn(b"STOP\n", self.port.writes)
         self.assertEqual(self.session.state, "idle")
 
+    def test_unsent_live_jog_is_replaced_without_reordering_raw_commands(self):
+        with self.worker.transaction():
+            self.worker.send(b"JOG 5 0 0\n", raw_command=True)
+            self.worker.send(b"JOG 100 0 0\n")
+            self.worker.send(b"JOG 0 0 0\n")
+        self.worker.synchronize()
+        self.assertEqual([data for data in self.port.writes if data.startswith(b"JOG ")],
+                         [b"JOG 5 0 0\n", b"JOG 0 0 0\n"])
+
+    def test_new_jog_does_not_revive_an_expired_queue(self):
+        with self.worker.transaction():
+            self.worker.send(b"JOG 100 0 0\n", created_at=self.now - .3)
+            self.worker.send(b"JOG -100 0 0\n")
+        self.worker.synchronize()
+        self.assertFalse(any(data.startswith(b"JOG ") for data in self.port.writes))
+        self.assertIn(b"STOP\n", self.port.writes)
+
+    def test_manual_rejection_discards_jog_queued_in_the_same_pass(self):
+        with self.worker.transaction():
+            self.session.state = "active"
+            self.worker.send(b"JOG 100 0 0\n")
+            self.port.rx += b"MANUAL REJECTED: bad input\n"
+        self.worker.synchronize()
+        self.assertNotIn(b"JOG 100 0 0\n", self.port.writes)
+        self.assertEqual(self.session.state, "idle")
+        self.assertTrue(self.session.pending_stop)
+
     def test_gui_pause_does_not_replay_manual_velocity(self):
         with self.worker.transaction():
             self.session.state = "active"

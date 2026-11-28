@@ -83,7 +83,7 @@ bool controlReady = false, feedbackWatchdogReady = false, poseNeedsFeedback = tr
 struct ManualAxis {
     int request = 0, direction = 0;
     uint32_t rate = 0, brakeAt = 0, stoppedAt = 0, startedAt = 0, progressAt = 0;
-    bool braking = false, observing = false, runningObserved = false;
+    bool braking = false, observing = false, runningObserved = false, brakeFailed = false;
     double start = 0, best = 0, progress = 0;
 };
 ManualAxis manualYaw, manualPitch, manualCarriage;
@@ -853,6 +853,7 @@ void loop() {
     servicePoseStop();
     serviceKeyframe();
     if (manualActive) serviceManual();
+    serviceCelestialPointing(millis());
     if (poseActive) serviceAxes();
 
 

@@ -9,10 +9,16 @@ from operator_dashboard import OperatorDashboard
 from encoder_setup import EncoderSetup
 from control_worker import ControlWorker
 from nikon_camera import CameraWorker, NikonCamera
+from photo_destination import PhotoDestination
 from windows_controller import safety_reader
 
-SEND_INTERVAL = 0.020
+SEND_INTERVAL = 0.010
 COMMAND_TIMEOUT = 0.250  # Same command lease as the firmware; a lapse needs a new arm.
+TAKEOVER_DEADBAND = 0.15  # Deliberate override of an automatic operation.
+YAW_DEADBAND = 0.10
+PITCH_DEADBAND = 0.10
+HEIGHT_DEADBAND = 0.12
+STICK_LINEAR_FRACTION = 0.35  # 0 is quadratic fine control, 1 is linear.
 
 
 class ExitHold:
@@ -31,8 +37,8 @@ class ExitHold:
         return self.started is not None and now - self.started >= 2.0
 
 
-def stick_command(value, deadband=0.15, scale=0.25, invert=False):
-    """Continuous deadband rescaling; exact zero at rest, quadratic fine control."""
+def stick_command(value, deadband=YAW_DEADBAND, scale=1.0, invert=False):
+    """Rescale the live stick outside its dead zone with a linear/quadratic curve."""
     if not math.isfinite(value):
         raise ValueError("Nonfinite joystick input")
     if abs(value) <= deadband:
@@ -41,7 +47,8 @@ def stick_command(value, deadband=0.15, scale=0.25, invert=False):
     sign = -1 if value < 0 else 1
     if invert:
         sign = -sign
-    return sign * round(1000 * scale * magnitude * magnitude)
+    response = magnitude * (STICK_LINEAR_FRACTION + (1 - STICK_LINEAR_FRACTION) * magnitude)
+    return sign * round(1000 * scale * response)
 
 
 class ManualSession:
@@ -240,7 +247,7 @@ def arguments(argv=None):
     parser.add_argument("--log-dir", default=str(Path(__file__).resolve().parent / "logs"),
                         help="directory for a new timestamped diagnostic log each run")
     parser.add_argument("--camera-exe", help="path to digiCamControl CameraControlRemoteCmd.exe")
-    parser.add_argument("--camera-output", help="stepped photo directory (default: <log-dir>/nikon_photos)")
+    parser.add_argument("--camera-output", help="override the saved photo destination (default: <log-dir>/nikon_photos)")
     parser.add_argument("--camera-timeout", type=float, default=120.0,
                         help="maximum camera preflight/capture/transfer wait in seconds; does not set exposure")
     parser.add_argument("--controller", type=int, default=0)
@@ -250,8 +257,11 @@ def arguments(argv=None):
     parser.add_argument("--invert-carriage", action="store_true", help="legacy flag; current carriage mapping already applies inversion")
     parser.add_argument("--invert-yaw", action="store_true")
     parser.add_argument("--no-invert-pitch", action="store_true", help="default maps stick up (negative raw) to positive physical pitch")
-    parser.add_argument("--deadband", type=float, default=0.15)
-    parser.add_argument("--speed-scale", type=float, default=1.0, help="fraction of existing ceilings, default 1.0; valid (0,1]")
+    parser.add_argument("--deadband", type=float, help="override all stick dead zones and the automatic takeover threshold")
+    parser.add_argument("--yaw-deadband", type=float, help="manual yaw dead zone, default 0.10")
+    parser.add_argument("--pitch-deadband", type=float, help="manual pitch dead zone, default 0.10")
+    parser.add_argument("--height-deadband", type=float, help="manual height dead zone, default 0.12")
+    parser.add_argument("--speed-scale", type=float, default=1.0, help="fraction of manual speed ceilings, default 1.0; valid (0,1]")
     parser.add_argument("--latitude", help="celestial observer latitude in decimal degrees, north positive")
     parser.add_argument("--longitude", help="celestial observer longitude in decimal degrees, east positive")
     parser.add_argument("--elevation", default="0", help="celestial observer elevation in metres, default 0")
@@ -274,7 +284,17 @@ def arguments(argv=None):
     if any(value is not None for value in ratios) and any(
             value is None or not math.isfinite(value) or not 0 < abs(value) <= 1 for value in ratios):
         parser.error("supply both encoder ratios; each must be finite, nonzero, with magnitude <=1")
-    if not 0.05 <= args.deadband <= 0.5:
+    for axis, default in (("yaw", YAW_DEADBAND), ("pitch", PITCH_DEADBAND), ("height", HEIGHT_DEADBAND)):
+        name = f"{axis}_deadband"
+        value = getattr(args, name)
+        if value is None:
+            value = default if args.deadband is None else args.deadband
+        if not 0.05 <= value <= 0.5:
+            parser.error(f"--{axis}-deadband must be between 0.05 and 0.5")
+        setattr(args, name, value)
+    if args.deadband is None:
+        args.deadband = TAKEOVER_DEADBAND
+    elif not 0.05 <= args.deadband <= 0.5:
         parser.error("--deadband must be between 0.05 and 0.5")
     if not 0 < args.speed_scale <= 1:
         parser.error("--speed-scale must be in (0,1]")
@@ -315,7 +335,6 @@ def main(argv=None):
     pygame = None
     port = None
     worker = None
-    camera = None
     session = ManualSession()
     auto = AutoSession()
     auto.camera_timeout = args.camera_timeout
@@ -342,6 +361,9 @@ def main(argv=None):
             pass  # Older SDL builds still retain ordinary resizable window chrome.
         pygame.key.stop_text_input()  # Ordinary control keys are never command text.
         dashboard = OperatorDashboard(pygame, timing=log.timing, clock=time.monotonic)
+        photo_destination = PhotoDestination(args.log_dir, args.camera_output)
+        dashboard.photo_folder.value = photo_destination.initial
+        dashboard.photo_folder.cursor = len(photo_destination.initial)
         if auto.celestial is not None:
             from celestial_targets import TargetPreview
             dashboard.target_preview = TargetPreview(auto.celestial.observer)
@@ -353,12 +375,13 @@ def main(argv=None):
             port = serial.Serial(args.port, 115200, timeout=0, write_timeout=0.1)
             log.event("SERIAL", "opened")
         log.event("CONTROLLER", f"name={joystick.get_name()} axes={joystick.get_numaxes()}")
-        if not args.dry_run:
-            camera = CameraWorker(NikonCamera(args.camera_output or Path(args.log_dir) / "nikon_photos",
-                                             executable=args.camera_exe, timeout=args.camera_timeout))
+        def create_camera_worker():
+            return CameraWorker(NikonCamera(photo_destination.default, executable=args.camera_exe,
+                                            timeout=args.camera_timeout, host_log=log.path))
         worker = ControlWorker(port, session, auto, encoder_setup, log,
                                clock=time.monotonic,
-                               safety_input=safety_reader(args.controller, args.deadband), camera=camera)
+                               safety_input=safety_reader(args.controller, args.deadband),
+                               camera_factory=None if args.dry_run else create_camera_worker)
         def send(data, raw_command=False):
             # Age starts at this GUI input sample, not after potentially slow
             # command preparation/logging. Never relabel old input as fresh.
@@ -366,7 +389,9 @@ def main(argv=None):
         lines = worker.lines
         now = time.monotonic()
         last_jog = None
+        last_jog_directions = (0, 0, 0)
         next_send = now
+        manual_deadbands = (args.yaw_deadband, args.pitch_deadband, args.height_deadband)
         centered_since = None
         running = True
         display_frozen = False
@@ -402,14 +427,36 @@ def main(argv=None):
                     log.event("INPUT", "window focus gained; controller mode unchanged")
             ui_started = time.monotonic()
             ui_actions = dashboard.handle_events(events, session.raw_mode)
+            chosen_folder, folder_error = photo_destination.poll_browser()
+            if chosen_folder:
+                dashboard.photo_folder.value = chosen_folder
+                dashboard.photo_folder.cursor = len(chosen_folder)
+                dashboard.photo_folder.anchor = None
+                dashboard.notice = ""
+            elif folder_error:
+                dashboard.notice = folder_error
+            if "photo_browse" in ui_actions and not session.raw_mode:
+                photo_destination.browse(dashboard.photo_folder.value)
+            if "photo_open" in ui_actions and not session.raw_mode:
+                try:
+                    photo_destination.open_folder(dashboard.photo_folder.value)
+                except (OSError, ValueError, AttributeError) as error:
+                    dashboard.notice = f"Could not open photo folder: {error}"
+            if dashboard.show_photo or dashboard.photo_folder.value != photo_destination.initial:
+                photo_destination.update(dashboard.photo_folder.value, now,
+                                         editing=dashboard.focused_field == "photo_folder")
+                dashboard.photo_destination_status = photo_destination.status
+                dashboard.photo_destination_free = photo_destination.free
             log.timing("dashboard.handle_events", time.monotonic() - ui_started)
             # Read current axes after receiving status; never replay pre-pause input.
             joystick_started = time.monotonic()
             raw = [joystick.get_axis(i) for i in range(joystick.get_numaxes())]
             log.timing("joystick.poll", time.monotonic() - joystick_started)
-            yaw = stick_command(raw[args.yaw_axis], args.deadband, args.speed_scale, args.invert_yaw)
-            pitch = stick_command(raw[args.pitch_axis], args.deadband, args.speed_scale, not args.no_invert_pitch)
-            carriage = stick_command(raw[args.carriage_axis], args.deadband, args.speed_scale, True)
+            sticks = raw[args.yaw_axis], raw[args.pitch_axis], raw[args.carriage_axis]
+            yaw = stick_command(sticks[0], args.yaw_deadband, args.speed_scale, args.invert_yaw)
+            pitch = stick_command(sticks[1], args.pitch_deadband, args.speed_scale, not args.no_invert_pitch)
+            carriage = stick_command(sticks[2], args.height_deadband, args.speed_scale, True)
+            jog_directions = tuple((value > 0) - (value < 0) for value in (yaw, pitch, carriage))
             now = time.monotonic()
             with worker.transaction():
                 was_automatic = auto.overridable
@@ -423,7 +470,9 @@ def main(argv=None):
                     takeover = False
                     log.event("MANUAL_REARM", auto.manual_rearm_reason + "; waiting for a fresh stick displacement")
                 session.auto_mode = auto.busy or encoder_setup.pending
-                centered = all(abs(raw[index]) <= args.deadband for index in (args.yaw_axis, args.pitch_axis, args.carriage_axis))
+                takeover_requested = any(abs(value) > args.deadband for value in sticks)
+                centered = not takeover_requested and all(abs(value) <= deadband
+                                                          for value, deadband in zip(sticks, manual_deadbands))
                 centered_since = (now if centered_since is None else centered_since) if centered else None
                 if failure_rearm == "await_move" and not centered:
                     failure_rearm = "await_center"
@@ -438,7 +487,8 @@ def main(argv=None):
                     return (event.type == pygame.JOYBUTTONDOWN and
                             event.instance_id == joystick.get_instance_id() and event.button == button)
                 def pressed(event, key):
-                    return event.type == pygame.KEYDOWN and event.key == key
+                    return (event.type == pygame.KEYDOWN and event.key == key and
+                            id(event) not in dashboard.photo_folder_keys)
                 # Track physical release even outside AUTO. Holding a control across
                 # mode entry/completion cannot turn it into another request.
                 fresh_buttons = set()
@@ -496,18 +546,30 @@ def main(argv=None):
                 toggling_raw = any(pressed(event, pygame.K_F2) for event in events)
                 safety_stop = ("stop" in ui_actions or
                                any(pressed(event, pygame.K_F12) or pressed(event, pygame.K_SPACE) for event in events))
-                suppress_submit = safety_stop or toggling_raw or b_abort or encoder_setup.pending
-                if safety_stop:
+                photo_mode_changed = ("photo_dry_run" in ui_actions and not session.raw_mode and
+                                      not toggling_raw and not b_abort)
+                cancel_photo = photo_mode_changed and auto.stepped is not None
+                if photo_mode_changed:
+                    dashboard.photo_dry_run = not dashboard.photo_dry_run
+                    dashboard.notice = ""
+                    log.event("PHOTO_MODE", "Dry Run selected" if dashboard.photo_dry_run else "Camera mode selected")
+                suppress_submit = safety_stop or photo_mode_changed or toggling_raw or b_abort or encoder_setup.pending
+                if safety_stop or cancel_photo:
                     takeover = False
-                    centered_since = None
+                    centered_since = last_jog = None
                     stop = session.stop_raw(now)
-                    auto.cancel(now)
-                    log.event("INPUT", "operator STOP; raw command submission suppressed for this input batch")
+                    if safety_stop:
+                        auto.cancel(now)
+                        log.event("INPUT", "operator STOP; raw command submission suppressed for this input batch")
+                    else:
+                        auto.cancel(now, "Photo mode changed. Playback canceled. Press START STEPPED to start a new run.")
                     if not args.dry_run:
                         send(stop)
                     else:
                         session.raw_waiting = False
                 for index, event in enumerate(events):
+                    if id(event) in dashboard.photo_folder_keys:
+                        continue
                     key = event.key if event.type == pygame.KEYDOWN else None
                     if key == pygame.K_F3 and not getattr(event, "repeat", False):
                         display_frozen = not display_frozen
@@ -695,7 +757,10 @@ def main(argv=None):
                                     continue
                             data = auto.request(action, now, centered_since is not None and now - centered_since >= .5)
                             if data is not None:
-                                dashboard.show_photo = False
+                                if action != "play_stepped":
+                                    dashboard.show_photo = False
+                                else:
+                                    dashboard.notice = ""
                                 session.stop_raw(now)
                                 session.auto_mode = True
                                 last_jog = centered_since = None
@@ -712,7 +777,7 @@ def main(argv=None):
                 # A deliberate stick displacement cancels the entire sequence before
                 # any prepared follow-up can be sent. Wait for STOP/READY and the zero
                 # JOG acknowledgment, then use only the current live stick value.
-                if (not suppress_submit and not centered and
+                if (not suppress_submit and takeover_requested and
                         (auto.overridable or (was_automatic and auto.phase == "READY"))):
                     if session.raw_mode:
                         # Explicit manual intervention leaves an executing raw motion,
@@ -737,7 +802,9 @@ def main(argv=None):
                         takeover = False
                 if session.pending_stop:
                     takeover = False
-                if now >= next_send:
+                # Starts, releases and reversals use the current sample immediately.
+                direction_changed = session.state == "active" and jog_directions != last_jog_directions
+                if now >= next_send or direction_changed:
                     if not args.dry_run:
                         frame = session.frame(now, yaw, pitch, carriage)
                         if frame:
@@ -746,6 +813,7 @@ def main(argv=None):
                             send(frame)
                             if frame.startswith(b"JOG "):
                                 last_jog = now
+                                last_jog_directions = jog_directions if session.state == "active" else (0, 0, 0)
                     next_send = now + SEND_INTERVAL  # No catch-up bursts of old input.
                 if auto.action == "celestial":
                     log.sampled("celestial", "CELESTIAL", " | ".join(auto.celestial_display_lines()),
@@ -803,8 +871,6 @@ def main(argv=None):
                 log.exception("Communications cleanup failed")
         elif port is not None:
             port.close()  # Worker creation failed before any motion was submitted.
-        if camera is not None:
-            camera.close()
         auto.close()  # Invalidates optional astronomy work without waiting for its thread.
         if pygame is not None:
             try:

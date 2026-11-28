@@ -90,18 +90,25 @@ class CelestialControlTests(unittest.TestCase):
         fields = {"available": "YES", "has_sample": "YES", "fresh": "YES", "protocol": "2", "feedback": "AS5600", "level_set": "YES", "north_set": "YES",
                   "pitch_axis": "PITCH", "age_ms": "10", "heading": "100", "physical_pitch": "30"}
         self.assertEqual(self.auto.request_track_here(1, True, fields, .95), b"STOP\n")
+        self.assertIsNone(self.auto.frame(1.01))
+        self.assertFalse(self.worker.captures)
+        self.auto.receive("M09 READY", 1.02)
+        self.assertEqual(self.auto.frame(1.03), b"CELESTIAL_SAMPLE 1\n")
+        self.auto.receive("CELESTIAL_POINTING id=2 heading=90 pitch=25 age_ms=7", 1.14)
+        self.assertFalse(self.worker.captures)
+        self.auto.receive("CELESTIAL_POINTING id=1 heading=101 pitch=31 age_ms=7", 1.15)
         self.assertEqual(len(self.worker.captures), 1)
         generation, horizontal, requested_at = self.worker.captures[0]
-        self.assertEqual((horizontal.azimuth_deg, horizontal.altitude_deg), (105, 30))
+        self.assertEqual((horizontal.azimuth_deg, horizontal.altitude_deg), (106, 31))
+        self.assertIsNotNone(horizontal.utc)
         target = EquatorialTarget(5.25, 22.5)
         mount = self.reference.mount_target(horizontal)
         self.worker.results.append(Calculation(
             generation, requested_at, UTC, horizontal, mount, target=target))
-        self.auto.receive("M09 READY", 1.01)
-        self.assertEqual(self.auto.frame(1.02), b"CELESTIAL_GOTO 1 100.000000 30.000000\n")
+        self.assertEqual(self.auto.frame(1.16), b"CELESTIAL_GOTO 1 101.000000 31.000000\n")
         self.assertIn("TRACK HERE | RA=5.250000 h Dec=+22.500000 deg", self.auto.celestial_status)
-        self.auto.receive("CELESTIAL_ACCEPTED id=1 deadline_ms=90000", 1.03)
-        self.auto.receive("CELESTIAL_TRACK id=1", 1.1)
+        self.auto.receive("CELESTIAL_ACCEPTED id=1 deadline_ms=90000", 1.17)
+        self.auto.receive("CELESTIAL_TRACK id=1", 1.2)
         self.assertEqual(self.auto.phase, "CELESTIAL_TRACK")
 
     def test_here_and_radec_have_identical_steady_state_updates(self):
@@ -119,14 +126,17 @@ class CelestialControlTests(unittest.TestCase):
                 auto.request_track_here(1, True, fields, .95)
             else:
                 auto.request_celestial("TRACK_RADEC 5.25 22.5", 1, True)
+            auto.receive("M09 READY", 1.01)
+            if here:
+                self.assertEqual(auto.frame(1.02), b"CELESTIAL_SAMPLE 1\n")
+                auto.receive("CELESTIAL_POINTING id=1 heading=100 pitch=30 age_ms=10", 1.15)
             generation, _, requested_at = (worker.captures if here else worker.jobs)[0]
             horizontal = HorizontalTarget(105, 30, UTC)
             worker.results.append(Calculation(generation, requested_at, UTC, horizontal,
                 self.reference.mount_target(horizontal), target=target if here else None))
-            auto.receive("M09 READY", 1.01)
-            stream = [auto.frame(1.02)]
-            auto.receive("CELESTIAL_ACCEPTED id=1 deadline_ms=90000", 1.03)
-            auto.receive("CELESTIAL_TRACK id=1", 1.1)
+            stream = [auto.frame(1.16)]
+            auto.receive("CELESTIAL_ACCEPTED id=1 deadline_ms=90000", 1.17)
+            auto.receive("CELESTIAL_TRACK id=1", 1.2)
             self.assertIsNone(auto.deadline)
             for second in range(2, 65):
                 now = second * 1.1
@@ -166,11 +176,37 @@ class CelestialControlTests(unittest.TestCase):
         fields = {"available": "YES", "has_sample": "YES", "fresh": "YES", "protocol": "2", "feedback": "AS5600", "level_set": "YES", "north_set": "YES",
                   "pitch_axis": "PITCH", "age_ms": "10", "heading": "100", "physical_pitch": "30"}
         self.worker.capture = lambda *args: (_ for _ in ()).throw(RuntimeError("worker unavailable"))
-        with self.assertRaisesRegex(ValueError, "worker unavailable"):
-            self.auto.request_track_here(1, True, fields, .99)
-        self.assertEqual(self.auto.phase, "READY")
+        self.auto.request_track_here(1, True, fields, .99)
+        self.auto.receive("M09 READY", 1.01)
+        self.assertEqual(self.auto.frame(1.02), b"CELESTIAL_SAMPLE 1\n")
+        self.auto.receive("CELESTIAL_POINTING id=1 heading=100 pitch=30 age_ms=10", 1.14)
+        self.assertIn("worker unavailable", self.auto.note)
+        self.assertEqual(self.auto.frame(1.15), b"STOP\n")
         self.assertIsNone(self.auto.action)
         self.assertIsNone(self.auto.celestial.target)
+
+    def test_stale_stopped_pointing_cannot_start_tracking(self):
+        fields = {"available": "YES", "has_sample": "YES", "fresh": "YES", "protocol": "2", "feedback": "AS5600",
+                  "level_set": "YES", "north_set": "YES", "pitch_axis": "PITCH", "age_ms": "10",
+                  "heading": "100", "physical_pitch": "30"}
+        self.auto.request_track_here(1, True, fields, .99)
+        self.auto.receive("M09 READY", 1.02)
+        self.assertEqual(self.auto.frame(1.03), b"CELESTIAL_SAMPLE 1\n")
+        self.auto.receive("CELESTIAL_POINTING id=1 heading=100 pitch=30 age_ms=150", 1.15)
+        self.assertIn("stale", self.auto.note)
+        self.assertEqual(self.auto.frame(1.16), b"STOP\n")
+        self.assertFalse(self.worker.captures)
+
+    def test_stability_requires_current_matching_firmware_quality(self):
+        self.track()
+        quality = "mode=TRACK feedback=AS5600 encoder=AVAILABLE quality=STABLE"
+        self.auto.receive(f"CELESTIAL_STATE id=2 {quality}", .3)
+        self.assertEqual(self.auto.tracking_quality(.4), "UNKNOWN")
+        self.auto.receive(f"CELESTIAL_STATE id=1 {quality}", .5)
+        self.assertEqual(self.auto.tracking_quality(.6), "STABLE")
+        self.assertEqual(self.auto.tracking_quality(2.01), "UNKNOWN")
+        self.auto.receive("CELESTIAL_STATE id=1 mode=TRACK encoder=UNAVAILABLE quality=STABLE", 2.1)
+        self.assertEqual(self.auto.tracking_quality(2.2), "FEEDBACK_LOST")
 
     def test_initial_result_waits_for_ready_and_blocks_manual(self):
         self.start()
@@ -396,12 +432,13 @@ class CoordinateWorkerTests(unittest.TestCase):
                 done.set()
         worker._replace = replace
         try:
-            worker.capture(9, HorizontalTarget(101, 42), .5)
+            captured_at = datetime(2026, 9, 30, 23, 59, 59, tzinfo=timezone.utc)
+            worker.capture(9, HorizontalTarget(101, 42, captured_at), .5)
             self.assertTrue(done.wait(1))
             result = worker.poll()
             self.assertEqual(result.target, target)
-            self.assertEqual(result.utc, UTC)
-            self.assertEqual(result.horizontal.utc, UTC)
+            self.assertEqual(result.utc, captured_at)
+            self.assertEqual(result.horizontal.utc, captured_at)
             self.assertEqual((result.mount.heading_deg, result.mount.pitch_deg), (95, 40))
         finally:
             worker.close()

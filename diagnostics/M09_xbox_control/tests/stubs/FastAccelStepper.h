@@ -5,6 +5,7 @@ class FastAccelStepper {
 public:
     uint8_t stepPin = 0, directionPin = 0;
     unsigned index = 0;
+    uint32_t linearAccelerationSteps = 0;
     simulated::PlantMotor &plant() { return simulated::motors[index]; }
     void setDirectionPin(uint8_t pin, bool, uint16_t) { directionPin = pin; }
     int8_t setSpeedInHz(uint32_t value) { plant().speed = value; return simulated::speedFails ? -1 : 0; }
@@ -12,6 +13,7 @@ public:
     uint32_t getSpeedInMilliHz() { return static_cast<uint32_t>(plant().speed * 1000); }
     uint32_t getAcceleration() { return plant().acceleration; }
     int8_t setAcceleration(int32_t value) { plant().acceleration = value; return simulated::accelerationFails ? -1 : 0; }
+    void setLinearAcceleration(uint32_t steps) { linearAccelerationSteps = steps; }
     int8_t move(int32_t steps) { return command(steps, false); }
     int8_t moveTo(int32_t position) {
         const auto result = command(position - getCurrentPosition(), false);
@@ -30,7 +32,8 @@ public:
     bool isQueueRunning() { return isRunning() && !plant().queueNeverStarts; }
     bool isRampGeneratorActive() { return plant().drive != simulated::Drive::IDLE; }
     uint32_t stepsToStop() {
-        return plant().stepPauses ? 1U : static_cast<uint32_t>(ceil(plant().velocity * plant().velocity / (2 * plant().acceleration)));
+        return plant().stepPauses ? plant().slowStopSteps :
+            static_cast<uint32_t>(ceil(plant().velocity * plant().velocity / (2 * plant().acceleration)));
     }
     bool isRunning() {
         auto &motor = plant();
@@ -43,7 +46,7 @@ public:
         return motor.drive != simulated::Drive::IDLE && millis() >= motor.runningVisibleAt;
     }
     int32_t getCurrentPosition() { return static_cast<int32_t>(plant().position); }
-    int32_t getCurrentSpeedInMilliHz() { return static_cast<int32_t>(plant().velocity * 1000); }
+    int32_t getCurrentSpeedInMilliHz(bool = true) { return static_cast<int32_t>(plant().velocity * 1000); }
     void stopMove() {
         if (isRunning()) {
             if (plant().drive != simulated::Drive::BRAKING && plant().stepPauses)

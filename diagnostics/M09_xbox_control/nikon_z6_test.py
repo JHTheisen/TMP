@@ -173,6 +173,8 @@ def image_evidence(path, started_wall, ended_wall, transfer=None):
     data = path.read_bytes()
     if len(data) < 1024:
         raise ValueError("Image too small")
+    if path.suffix.lower() == ".nef" and data[:4] not in (b"II*\x00", b"MM\x00*"):
+        raise ValueError("NEF has no TIFF header")
     if data[:2] == b"\xff\xd8":
         if not data.endswith(b"\xff\xd9"):
             raise ValueError("Incomplete JPEG")
@@ -210,7 +212,54 @@ def image_evidence(path, started_wall, ended_wall, transfer=None):
             "transfer_evidence": transfer}
 
 
-def capture_once(command, folder, timeout, report, *, canceled=None):
+class DccCaptureLog:
+    """Read only appended lines. DCC messages are diagnostics, without a shot ID."""
+    markers = {
+        "CONST_Event_ObjectAddedInSdram": "camera_object_available",
+        "Photo transfer begin": "download_started",
+        "Transfer time :": "download_completed",
+        "Photo transfer done.": "dcc_save_completed",
+    }
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = None
+        self.pending = b""
+        try:
+            stat = path.stat()
+            self.offset = stat.st_size
+            self.identity = stat.st_ino, stat.st_dev
+        except OSError:
+            pass
+
+    def read(self):
+        if self.offset is None:
+            return []
+        try:
+            with self.path.open("rb") as stream:
+                stat = os.fstat(stream.fileno())
+                if (stat.st_ino, stat.st_dev) != self.identity or stat.st_size < self.offset:
+                    self.offset = None  # Rotation loses correlation with this command.
+                    return []
+                stream.seek(self.offset)
+                new = stream.read(65536)
+                self.offset = stream.tell()
+        except OSError:
+            return []
+        lines = (self.pending + new).split(b"\n")
+        self.pending = lines.pop()[-65536:]
+        events = []
+        for line in lines:
+            line = line.decode("utf-8", "replace").rstrip()
+            for marker, event in self.markers.items():
+                if marker in line:
+                    events.append((event, line))
+                    break
+        return events
+
+
+def capture_once(command, folder, timeout, report, *, canceled=None, expected=None,
+                 progress=None, check_destination=None):
     """Exactly one command; never retry after ambiguous success or timeout."""
     report["capture_command"] = command
     start, wall = time.perf_counter(), time.time()
@@ -218,42 +267,97 @@ def capture_once(command, folder, timeout, report, *, canceled=None):
     report["shutter_command_attempted"] = False
     stable, errors, verified = {}, {}, {}
     return_seen = None
+    dcc_log = DccCaptureLog(DEFAULT_DCC_LOG) if progress else None
+    transfer_events = []
+    transfer_lines = []
+    expected_transfer = ["camera_object_available", "download_started", "download_completed"]
+    safe_seen = verification_started = False
+    next_destination_check = start
     with (folder / "stdout.txt").open("w", encoding="utf-8") as out, \
             (folder / "stderr.txt").open("w", encoding="utf-8") as err:
+        if check_destination:
+            check_destination()
         if canceled is not None and canceled.is_set():
             raise RuntimeError("Camera request canceled before shutter dispatch")
         proc = subprocess.Popen(command, stdout=out, stderr=err,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         report["shutter_command_attempted"] = True
         try:
+            if progress:
+                progress("shutter_command_issued", "Remote process started")
             while time.perf_counter() - start < timeout:
                 now = time.perf_counter()
+                if check_destination and now >= next_destination_check:
+                    check_destination()
+                    next_destination_check = now + .5
+                if dcc_log:
+                    for event, line in dcc_log.read():
+                        transfer_events.append(event)
+                        transfer_lines.append(line)
+                        progress(event, line)
                 if proc.poll() is not None and return_seen is None:
                     return_seen = now
                     report["command_return_ms"] = round((now - start) * 1000, 3)
                     report["command_returncode"] = proc.returncode
-                for path in folder.rglob("*"):
+                    if progress:
+                        progress("shutter_command_returned", f"Exit code {proc.returncode}")
+                    if expected is not None:
+                        output = "\n".join((folder / name).read_text(encoding="utf-8", errors="replace")
+                                           for name in ("stdout.txt", "stderr.txt"))
+                        if proc.returncode or re.search(r"\b(error|exception|unknow[n]?|timeout)\b", output, re.I):
+                            report["remote_command_error"] = output.strip()
+                            break
+                if expected is None:
+                    paths = folder.rglob("*")
+                else:
+                    # The absolute, unique session filename is the correlation key.
+                    # Case-insensitive matching also covers DCC's lower-case extension.
+                    paths = (path for path in expected.parent.iterdir()
+                             if path.name.casefold() == expected.name.casefold())
+                for path in paths:
                     if path.suffix.lower() not in (".jpg", ".jpeg", ".nef", ".tif", ".tiff") or path in verified:
                         continue
                     try:
                         stat = path.stat()
                         signature = (stat.st_size, stat.st_mtime_ns)
+                        if (progress and expected is not None and return_seen is not None and not safe_seen
+                                and transfer_events in (expected_transfer, expected_transfer + ["dcc_save_completed"])):
+                            with path.open("rb") as image:
+                                if image.read(4) in (b"II*\x00", b"MM\x00*"):
+                                    safe_seen = True
+                                    progress("safe_to_move", "Nikon USB transfer completed and the expected NEF is being saved")
                         previous = stable.get(path)
                         if previous is None or previous[0] != signature:
                             if previous is None:
                                 report.setdefault("first_image_seen_ms", round((now - start) * 1000, 3))
+                                if progress:
+                                    progress("destination_file_seen", str(path))
                             stable[path] = (signature, now)
                             continue
                         if now - previous[1] < 1.5:
                             continue
+                        if progress and not verification_started:
+                            verification_started = True
+                            progress("verification_started", str(path))
                         ended_wall = time.time()
-                        evidence = image_evidence(path, wall, ended_wall,
-                                                  transfer_evidence(wall, ended_wall))
+                        if dcc_log is None:
+                            transfer = transfer_evidence(wall, ended_wall)
+                        elif transfer_events == expected_transfer + ["dcc_save_completed"]:
+                            transfer = {"source": str(dcc_log.path), "lines": transfer_lines.copy()}
+                        else:
+                            transfer = None
+                        evidence = image_evidence(path, wall, ended_wall, transfer)
+                        after = path.stat()
+                        if (after.st_size, after.st_mtime_ns) != signature:
+                            stable.pop(path, None)
+                            continue
                         evidence["verified_after_ms"] = round((time.perf_counter() - start) * 1000, 3)
                         verified[path] = evidence
+                        if progress:
+                            progress("image_verified", str(path))
                     except (OSError, ValueError, struct.error) as exc:
                         errors[str(path)] = str(exc)
-                if verified and return_seen is not None and now - return_seen >= 2:
+                if verified and return_seen is not None and (expected is not None or now - return_seen >= 2):
                     break
                 time.sleep(0.1)
         finally:
@@ -269,7 +373,7 @@ def capture_once(command, folder, timeout, report, *, canceled=None):
     report["physical_shutter_latency_ms"] = None
     report["timing_note"] = "Host timings include scheduling, exposure/processing/transfer; not shutter lag."
     report["status"] = "CAPTURE_VERIFIED" if verified else "CAPTURE_UNVERIFIED"
-    if report.get("utility_terminated_at_timeout") or report.get("command_returncode", 0):
+    if report.get("utility_terminated_at_timeout") or report.get("command_returncode", 0) or report.get("remote_command_error"):
         report["status"] += "_WITH_COMMAND_ERROR"
 
 

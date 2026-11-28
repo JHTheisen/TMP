@@ -78,9 +78,35 @@ thumbstick takeover are also polled through XInput without waiting for SDL.
 Ordinary GUI pauses stop stale manual JOG, while healthy celestial updates continue.
 The ESP32's 3000 ms celestial lease and the host's telemetry timeout remain active.
 See [implementation, tests and physical checks](audit/PITCH_AND_GUI_TRACKING_FIX.md).
-Mappings remain configurable through command-line options; use dry run to verify
-your controller's indices. Manual rates retain yaw/carriage 2000 and pitch 2400
-pulses/s ceilings and their existing acceleration limits.
+Mappings remain configurable through command-line options. Use `--dry-run` to
+verify the indices, resting noise and command range without opening serial.
+
+### Xbox manual tuning
+
+`src/manual_control.h` defines the `MANUAL_YAW`, `MANUAL_PITCH` and `MANUAL_HEIGHT`
+profiles. The height axis is called `carriage` in the firmware protocol. Edit the
+profile fields and rebuild the firmware to tune each axis independently.
+
+| Axis | `maxSpeedHz` (pulses/s) | `acceleration` (pulses/s²) | `deceleration` (pulses/s²) | `easingSteps` (pulses) |
+| --- | ---: | ---: | ---: | ---: |
+| Yaw | 3200 | 10500 | 14000 | 8 |
+| Pitch | 3600 | 11000 | 15000 | 8 |
+| Height | 2800 | 8000 | 11000 | 6 |
+
+`acceleration` sets how quickly speed builds. `deceleration` applies when the
+stick asks for a lower speed, on release, and before a reversal. `easingSteps`
+softens the ramp near standstill. `MANUAL_REVERSAL_SETTLE_MS` sets the 20 ms pause
+after the axis and its pulse queue stop. GOTO, celestial tracking and playback use
+their own profiles. The 250 ms command watchdog and centered arming still apply.
+
+The host targets a 10 ms JOG interval and sends starts, releases and direction
+changes as soon as it samples them. `--yaw-deadband`, `--pitch-deadband` and
+`--height-deadband` default to 0.10, 0.10 and 0.12. Increase the corresponding
+value if a resting axis produces a nonzero command. `--deadband` overrides the
+shared default and the automatic takeover threshold, which otherwise stays at
+0.15. Per-axis flags take precedence for manual movement. `STICK_LINEAR_FRACTION`
+in `xbox_control.py` sets the blend from quadratic (0) to linear (1). Use
+`--speed-scale` to reduce all three manual speed ceilings from the host.
 
 Dashboard yaw/pitch are calibrated encoder measurements. Raw shaft angles remain
 in diagnostics. ROLL explicitly reads UNAVAILABLE: two axis encoders do not measure
@@ -91,37 +117,78 @@ roll. Calibration and feedback status remain live when diagnostics are frozen.
 Keyframes store generated yaw/pitch/carriage step counts and a boot/position epoch.
 They are not absolute encoder poses. Normal STOP preserves captures; reboot or a
 forced stop invalidates them. Continuous and stepped photo playback remain
-implemented. Stepped playback now captures Nikon Z6 photographs through the
-already-running digiCamControl session. Carriage is unhomed generated steps.
+implemented. Stepped playback captures Nikon Z6 photographs through
+digiCamControl. Carriage is unhomed generated steps.
 
-### Nikon stepped photography
+### Stepped photography
 
-Open digiCamControl with the original Z6 selected and a timed shutter speed
-(Bulb/Time is not supported here). Its desktop Live View may remain open.
-Use the existing **Stepped photos** panel to set segments, **SETTLE DELAY**, and
-**AFTER CAPTURE**. Each waypoint requires a matching firmware PASS at the expected
-epoch/step positions and READY, then settles, captures without autofocus, waits
-for a verified transferred image, and waits the after-capture delay before moving.
-The camera's own release delay is independent; the host does not change or
-compensate for it. Displayed planned time excludes camera/exposure/transfer time.
+Open **Stepped photos** and select **Dry Run** to move the real gimbal without
+the Nikon. Set **Simulated Exp.** to the time to wait per exposure. It defaults
+to zero seconds. Each confirmed stop still uses the configured settle and
+after-capture delays. The dashboard reports completed simulated photos and
+firmware-reported waypoint movement time separately from the planned duration.
+Playback returns to A if needed and finishes at B, just as in Camera mode.
 
-Camera USB/process/file operations run on a separate worker. Manual control,
-serial status polling, STOP and abort do not wait on the camera. Camera errors or
-timeouts cancel the photo sequence without retry and require the existing manual
-rearm gesture. STOP/takeover discards queued work and ignores late results; an
-already-issued exposure may still finish. Do not trigger other captures in DCC
-or on the camera during the sequence. Dry run never creates a camera worker.
+Camera mode is selected by default. Changing the checkbox during playback
+sends STOP and cancels that run. Wait for READY and press **START STEPPED**
+again to use the selected mode. The command-line `--dry-run` still opens no
+serial port and sends no movement.
 
-Images and per-shot JSON/command logs default to `logs/nikon_photos/` in unique
-folders. Optional host arguments are `--camera-exe <CameraControlRemoteCmd.exe>`,
-`--camera-output <directory>`, and `--camera-timeout <seconds>` (default 120,
-range 5–600, covers preflight/capture/transfer). A zero utility exit code alone
-does not release the next move: the verified diagnostic's new-file/EXIF and
-capture-event checks are reused. Clock mismatches need supporting DCC transfer
-events. No exposure settings or autofocus commands are sent.
+Connect the original Nikon Z6 by USB. Use a timed shutter speed, RAW (NEF only),
+one exposure per release, HDR off, and **Save to PC only** in digiCamControl.
+Disable custom save prompts, original filenames, overwrite, thumbnail-only
+downloads, and backups in the digiCamControl session used by the Nikon. Its
+desktop Live View can remain open. Keep camera-body and digiCamControl shutter
+controls idle during the run.
 
-The shared camera service is available for future callers; celestial photography
-is not implemented. See [integration and physical checks](audit/NIKON_SHUTTER_INTEGRATION.md).
+In **Stepped photos**, enter or browse to a **Photo Destination**. The panel
+shows free space and runs a write probe. **Open Folder** opens that location in
+Explorer. The selection is remembered in `photo_destination.json` under the
+host log directory. Each run creates a timestamped folder with `IMG_0001.NEF`,
+`IMG_0002.NEF`, and subsequent photos. Each photo has a corresponding diagnostics
+directory. `session.json` links to the host log, which has timestamped motion,
+settling, and camera events. A lost destination stops the run.
+
+**START STEPPED** checks the destination, digiCamControl's remote command
+interface, and the selected Z6 before even returning to A. The dashboard
+starts digiCamControl if needed. If an already-open instance reports `-` as its
+last capture, wait for its capture to finish or close it and let the dashboard
+start it. `-` can also mean that the application has just started.
+
+At every confirmed waypoint the gimbal waits the **SETTLE DELAY**, then triggers
+without autofocus. With the expected fresh NEF and a matching DCC USB-transfer
+trace, the **AFTER EXPOSURE** timer starts while file processing and verification
+can continue. If those observations are unavailable, the timer starts after full
+NEF verification. A new exposure waits for verification and a matching last-capture
+response from digiCamControl. The Z6's physical exposure start, end, and sensor
+readout timestamps are unavailable through this interface. Reported release
+delay and shutter speed are camera settings. The total timing estimate uses
+observed camera waits and overlaps after the first photo.
+
+The Nikon driver handles PTP capture-complete events internally. The stock
+remote utility does not expose those events with a shot ID. Nikon publishes an
+SDK for the Z6, which would need its own validated camera integration.
+digiCamControl also supports shooting to card and downloading after a session.
+That workflow leaves the dashboard without its per-waypoint NEF/readout evidence.
+[Nikon SDK downloads](https://sdk.nikonimaging.com/apply/)
+[digiCamControl card capture workflow](https://digicamcontrol.com/learn/usecases/multi)
+
+Stock digiCamControl stages the camera transfer in its process temp folder
+before copying the NEF to the destination. When the dashboard launches it, the
+child process gets a `.digicamcontrol-temp` folder on the chosen volume. An
+already-running instance keeps its existing temp location for its process
+lifetime. The destination for the final NEFs is set for each capture.
+
+STOP, Xbox B, stick takeover, and serial faults interrupt the sequence. An
+issued shutter request may still finish. Camera failures stop playback without
+retry and require the manual rearm gesture. Optional host arguments are
+`--camera-exe <CameraControlRemoteCmd.exe>`, `--camera-output <directory>`, and
+`--camera-timeout <seconds>` (120 by default, range 5–600 per camera operation).
+
+See the [original integration and physical checks](audit/NIKON_SHUTTER_INTEGRATION.md),
+[digiCamControl remote command documentation](https://digicamcontrol.com/learn/userguide/singlecmd),
+[Nikon driver events](https://github.com/dukus/digiCamControl/blob/master/CameraControl.Devices/Nikon/NikonBase.cs#L2338-L2412),
+and [digiCamControl's transfer and save path](https://github.com/dukus/digiCamControl/blob/master/CameraControl/MainWindow.xaml.cs#L476-L576).
 
 LEVEL/NORTH return to the manually declared references. POSE/MOVE retain their
 existing planning and guarded first precision moves. Celestial pointing limits

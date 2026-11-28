@@ -36,10 +36,10 @@ try {
     }
     Run-Cases 'manual_integration' @('startup','admission','axes','rates','reverse','stop_without_encoders','missing_encoders','bad_magnet','no_orientation_limits','frozen_feedback','host_loss','malformed_lease','late_packet','blocked_main','slow_encoders','braking_timeout','axis_rejected','unexpected_stop','first_jog','idle_force_stop_recovery','long_manual','abort','axis_init','speed_init')
     Run-Cases 'pose_stop' @('angular','carriage','pending','repeat','timeout','stall','abort')
-    Run-Cases 'manual_carriage' @('protocol','axes','reverse','rates','unbounded','sensor_independent','host_loss','braking_timeout','axis_rejected','delayed_start')
+    Run-Cases 'manual_carriage' @('protocol','axes','reverse','slow_reverse','rates','unbounded','sensor_independent','host_loss','braking_timeout','axis_rejected','delayed_start')
     Run-Cases 'keyframe_motion' @('snapshot','reject','admission','travel','stepped','missing_encoders','stall_continue','configuration','partial_start','complete','zero_axis','no_op','stop','brake_timeout','abort','stale','reset','pitch_guard','stall_stop','unexpected_stop')
-    Run-Cases 'celestial_low_rate' @('stable','minimum_rate','zero','below_minimum','reverse','pending_period','brake_stuck','startup_latch','startup_fails','startup_timeout','unexpected_stop','forced_restart','takeover','lease','sensor_pause')
-    Run-Cases 'celestial_zero_rate' @('exact_zero','near_zero','long_zero','same_direction','positive_zero_negative','negative_zero_positive','unexpected_stop','failed_reversal','stop','takeover','lease')
+    Run-Cases 'celestial_low_rate' @('stable','minimum_rate','zero','below_minimum','reverse','pending_period','brake_stuck','startup_latch','startup_fails','startup_timeout','unexpected_stop','forced_restart','takeover','lease','sensor_pause','stopped_sample','handoff','tracking_quality','speed_recovery','normal_reversal')
+    Run-Cases 'celestial_zero_rate' @('exact_zero','near_zero','long_zero','same_direction','positive_zero_negative','negative_zero_positive','unexpected_stop','failed_reversal','stop','takeover','lease','saturn_brake')
     & $Compiler -std=c++11 -DTEST -I .pio/libdeps/esp32dev/FastAccelStepper/src tests/fas_low_rate_test.cpp -o .pio/host_tests/fas_low_rate.exe
     if ($LASTEXITCODE -ne 0) { throw 'FastAccelStepper test compilation failed' }
     & '.pio/host_tests/fas_low_rate.exe'

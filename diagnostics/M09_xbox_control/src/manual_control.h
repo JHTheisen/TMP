@@ -1,5 +1,16 @@
-// Included inside main.cpp's private namespace. Manual rates retain the motor
-// engine, signs and acceleration; optional orientation is not a motion gate.
+// Included inside main.cpp's private namespace. These profiles apply only to JOG.
+struct ManualMotionProfile {
+    uint32_t maxSpeedHz;      // STEP pulses/s at full stick
+    int32_t acceleration;    // STEP pulses/s^2 when speeding up
+    int32_t deceleration;    // STEP pulses/s^2 when slowing, stopping or reversing
+    uint32_t easingSteps;     // FAS acceleration ramp near standstill (0 for constant acceleration)
+};
+constexpr ManualMotionProfile MANUAL_YAW{3200, 10500, 14000, 8};
+constexpr ManualMotionProfile MANUAL_PITCH{3600, 11000, 15000, 8};
+constexpr ManualMotionProfile MANUAL_HEIGHT{2800, 8000, 11000, 6};
+constexpr uint32_t MANUAL_REVERSAL_SETTLE_MS = 20;
+constexpr uint32_t MANUAL_SLOW_PAUSE_US = 50000;
+
 void rejectManual(const char *reason) {
     queueText("MANUAL REJECTED: "); queueText(reason); queueText("\n");
 }
@@ -21,6 +32,8 @@ void completeManualSession(const char *reason) {
     pitchDirectionDiagnostics.checkPending = false;
     commandWatchdog.disarm();
     commandWatchdog.clearTripWhenStopped();
+    // Restore the finite-motion/automatic ramp shape before handing off.
+    for (auto *motor : {yawMotor, pitchMotor, carriageMotor}) motor->setLinearAcceleration(0);
     manualYaw = {}; manualPitch = {}; manualCarriage = {};
     manualActive = manualEnding = poseActive = carriagePending = false;
     finalPrinted = true; phase = Phase::COMPLETE;
@@ -49,7 +62,7 @@ void beginManual() {
     yawRequired = false;
     // A centered session has no continuous motion to abandon. Its command
     // lease starts before the first nonzero request can reach a motor.
-    queueText("MANUAL READY: JOG yaw pitch carriage [-1000,1000] every 20 ms; STOP exits; X aborts\n");
+    queueText("MANUAL READY: stream JOG yaw pitch carriage [-1000,1000]. STOP exits. X aborts.\n");
 }
 bool executeManualCommand(char **tokens, unsigned count) {
     if (strcmp(tokens[0], "STATUS") == 0 && count == 1) {
@@ -106,12 +119,13 @@ void failManualAxis(FastAccelStepper *motor, ManualAxis &manual, const char *nam
         tracePitchDirection("FORCE_STOP");
     }
     manual.request = 0; manual.braking = true; manual.observing = false; manual.brakeAt = millis();
+    manual.brakeFailed = true;
     queueText("MANUAL AXIS ERROR: "); queueText(name); queueText(" "); queueText(reason); queueText("\n");
     // This is not a fault latch. A later valid JOG may retry after the motor
     // has actually stopped and the existing reversal observation has elapsed.
 }
-bool serviceManualBraking(FastAccelStepper *motor, ManualAxis &manual, int requestedDirection,
-                          const char *name, uint32_t now) {
+bool serviceManualBraking(FastAccelStepper *motor, ManualAxis &manual, int requestedDirection, uint32_t rate,
+                          const ManualMotionProfile &profile, const char *name, uint32_t now) {
     if (manual.braking) {
         if (motor->isRunning()) {
             if (now - manual.brakeAt >= BRAKING_TIMEOUT_MS)
@@ -124,16 +138,38 @@ bool serviceManualBraking(FastAccelStepper *motor, ManualAxis &manual, int reque
         return true;
     }
     if (manual.observing) {
-        if (now - manual.stoppedAt < PRECISION_OBSERVE_MS) return true;
+        const uint32_t settleMs = manualEnding || manual.brakeFailed ? PRECISION_OBSERVE_MS : MANUAL_REVERSAL_SETTLE_MS;
+        if (now - manual.stoppedAt < settleMs) return true;
         manual.observing = false;
+        manual.brakeFailed = false;
     }
-    if (manual.direction && (!requestedDirection || requestedDirection != manual.direction)) {
-        motor->stopMove(); manual.braking = true; manual.brakeAt = now;
-        if (motor == pitchMotor) {
-            pitchDirectionDiagnostics.checkPending = false;
-            tracePitchDirection(requestedDirection ? "BRAKE_REVERSE" : "BRAKE_ZERO");
+    const bool stopRequested = manual.direction && requestedDirection != manual.direction;
+    constexpr uint32_t crawlHz = 1000000 / MANUAL_SLOW_PAUSE_US;
+    const bool leavingCrawl = manual.direction && manual.rate < crawlHz && rate >= crawlHz;
+    if (stopRequested || leavingCrawl) {
+        const bool rampActive = motor->isRampGeneratorActive();
+        const uint32_t periodUs = rampActive ? motor->getPeriodInUsAfterCommandsCompleted() : 0;
+        const bool cancelPause = periodUs >= MANUAL_SLOW_PAUSE_US && periodUs <= 1000000 && motor->stepsToStop() <= 1;
+        if (cancelPause) {
+            // At crawl speed FAS can spend another whole step period in a pause.
+            // Drain queued commands and cancel the unqueued pause without resetting position.
+            motor->forceStop();
+        } else if (stopRequested) {
+            if (motor->setAcceleration(profile.deceleration) != 0) {
+                failManualAxis(motor, manual, name, "FastAccelStepper braking configuration rejected"); return true;
+            }
+            // stopMove() alone keeps the last applied acceleration in FAS 1.2.7.
+            motor->applySpeedAcceleration();
+            motor->stopMove();
         }
-        return true;
+        if (stopRequested || cancelPause) {
+            manual.braking = true; manual.brakeAt = now;
+            if (motor == pitchMotor) {
+                pitchDirectionDiagnostics.checkPending = false;
+                tracePitchDirection(!stopRequested ? "RETIME_CRAWL" : (requestedDirection ? "BRAKE_REVERSE" : "BRAKE_ZERO"));
+            }
+            return true;
+        }
     }
     const bool running = motor->isRunning();
     if (running) manual.runningObserved = true;
@@ -144,67 +180,51 @@ bool serviceManualBraking(FastAccelStepper *motor, ManualAxis &manual, int reque
     }
     return false;
 }
-void serviceManualAxis(Axis &axis, ManualAxis &manual, uint32_t now) {
+void serviceManualAxis(FastAccelStepper *motor, ManualAxis &manual, const ManualMotionProfile &profile,
+                       const char *name, uint32_t now) {
     const int requestedDirection = manual.request == 0 ? 0 : (manual.request > 0 ? 1 : -1);
-    const char *name = axis.pitch ? "PITCH" : "YAW";
-    if (serviceManualBraking(axis.motor, manual, requestedDirection, name, now) || !requestedDirection) return;
-    const uint32_t rate = std::max<uint32_t>(1, static_cast<uint32_t>(
-        lround(fabs(static_cast<double>(manual.request)) * (axis.pitch ? PITCH_TRAVEL_SPEED_HZ : YAW_SLEW_SPEED_HZ) / 1000.0)));
-    if (!manual.direction || rate != manual.rate) {
-        safety(); if (finalPrinted) return;
-        if (axis.motor->setAcceleration(axis.pitch ? PITCH_TRAVEL_ACCELERATION : YAW_SLEW_ACCELERATION) != 0 || axis.motor->setSpeedInHz(rate) != 0) {
-            failManualAxis(axis.motor, manual, name, "FastAccelStepper configuration rejected"); return;
-        }
-        if (!manual.direction) {
-            const int direction = manualStepDirection(manual.request, axis.pitch);
-            const auto result = direction > 0 ? axis.motor->runForward() : axis.motor->runBackward();
-            if (axis.pitch) tracePitchDirection("RUN", direction > 0 ? "runForward" : "runBackward", static_cast<int>(result));
-            if (result != MOVE_OK) {
-                failManualAxis(axis.motor, manual, name, "FastAccelStepper motion rejected"); return;
-            }
-            manual.direction = requestedDirection;
-            manual.startedAt = now;
-            manual.runningObserved = false;
-            if (axis.pitch) {
-                pitchDirectionDiagnostics.checkAt = millis();
-                pitchDirectionDiagnostics.checkPending = true;
-            }
-        } else {
-            axis.motor->applySpeedAcceleration();
-        }
-        manual.rate = rate;
+    const uint32_t rate = requestedDirection
+        ? std::max<uint32_t>(1, (std::abs(manual.request) * profile.maxSpeedHz + 500) / 1000) : 0;
+    if (serviceManualBraking(motor, manual, requestedDirection, rate, profile, name, now) || !rate) return;
+    if (manual.direction && rate == manual.rate) return;
+    safety(); if (finalPrinted) return;
+
+    // New settings affect the ramp at the end of FAS's queued pulses. Compare
+    // there so a stick change mid-ramp uses the correct acceleration limit.
+    const bool starting = !manual.direction;
+    const int32_t plannedMilliHz = starting ? 0 : motor->getCurrentSpeedInMilliHz(false);
+    const int32_t acceleration = static_cast<uint32_t>(std::abs(plannedMilliHz)) > rate * 1000
+        ? profile.deceleration : profile.acceleration;
+    if (motor->setAcceleration(acceleration) != 0 || motor->setSpeedInHz(rate) != 0) {
+        failManualAxis(motor, manual, name, "FastAccelStepper configuration rejected"); return;
     }
-}
-void serviceManualCarriage(uint32_t now) {
-    auto &manual = manualCarriage;
-    const int direction = manual.request == 0 ? 0 : (manual.request > 0 ? 1 : -1);
-    if (serviceManualBraking(carriageMotor, manual, direction, "CARRIAGE", now) || !direction) return;
-    const uint32_t rate = std::max<uint32_t>(1, static_cast<uint32_t>(
-        lround(fabs(static_cast<double>(manual.request)) * CARRIAGE_MAX_SPEED_HZ / 1000.0)));
-    if (!manual.direction || rate != manual.rate) {
-        safety(); if (finalPrinted) return;
-        if (carriageMotor->setAcceleration(CARRIAGE_ACCELERATION) != 0 || carriageMotor->setSpeedInHz(rate) != 0) {
-            failManualAxis(carriageMotor, manual, "CARRIAGE", "FastAccelStepper configuration rejected"); return;
+    if (starting) {
+        const bool pitch = motor == pitchMotor;
+        const int direction = motor == carriageMotor ? requestedDirection : manualStepDirection(manual.request, pitch);
+        motor->setLinearAcceleration(profile.easingSteps);
+        const auto result = direction > 0 ? motor->runForward() : motor->runBackward();
+        if (pitch) tracePitchDirection("RUN", direction > 0 ? "runForward" : "runBackward", static_cast<int>(result));
+        if (result != MOVE_OK) {
+            failManualAxis(motor, manual, name, "FastAccelStepper motion rejected"); return;
         }
-        if (!manual.direction) {
-            if ((direction > 0 ? carriageMotor->runForward() : carriageMotor->runBackward()) != MOVE_OK) {
-                failManualAxis(carriageMotor, manual, "CARRIAGE", "FastAccelStepper motion rejected"); return;
-            }
-            manual.direction = direction;
-            manual.startedAt = now;
-            manual.runningObserved = false;
-        } else {
-            carriageMotor->applySpeedAcceleration();
+        manual.direction = requestedDirection;
+        manual.startedAt = now;
+        manual.runningObserved = false;
+        if (pitch) {
+            pitchDirectionDiagnostics.checkAt = millis();
+            pitchDirectionDiagnostics.checkPending = true;
         }
-        manual.rate = rate;
+    } else {
+        motor->applySpeedAcceleration();
     }
+    manual.rate = rate;
 }
 void serviceManual() {
     safety(); if (finalPrinted) return;
     const uint32_t now = millis();
-    serviceManualAxis(yawAxis, manualYaw, now); safety(); if (finalPrinted) return;
-    serviceManualAxis(pitchAxis, manualPitch, now); safety(); if (finalPrinted) return;
-    serviceManualCarriage(now); safety(); if (finalPrinted) return;
+    serviceManualAxis(yawMotor, manualYaw, MANUAL_YAW, "YAW", now); safety(); if (finalPrinted) return;
+    serviceManualAxis(pitchMotor, manualPitch, MANUAL_PITCH, "PITCH", now); safety(); if (finalPrinted) return;
+    serviceManualAxis(carriageMotor, manualCarriage, MANUAL_HEIGHT, "CARRIAGE", now); safety(); if (finalPrinted) return;
     servicePitchDirectionCheck();
     const bool centered = !manualYaw.request && !manualPitch.request && !manualCarriage.request;
     if (centered && (!yawMotor->isRunning() || manualYaw.braking) &&

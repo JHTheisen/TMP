@@ -158,8 +158,9 @@ class DisplayFreezeUiTests(unittest.TestCase):
         self.assertEqual(log.count("DISPLAY live;"), 1)
         jogs = [(at, data) for at, data in writes if 0.8 <= at < 1.3 and data.startswith(b"JOG ")]
         self.assertTrue(any(int(data.split()[1]) > 0 for _, data in jogs))
-        self.assertTrue(any(int(data.split()[1]) < 0 for _, data in jogs))
-        self.assertLess(max(b[0] - a[0] for a, b in zip(jogs, jogs[1:])), 0.03)
+        first_reverse = next(at for at, data in jogs if int(data.split()[1]) < 0)
+        self.assertLess(first_reverse - 1.0, 0.006)
+        self.assertLess(max(b[0] - a[0] for a, b in zip(jogs, jogs[1:])), 0.016)
         self.assertTrue(any(0.8 <= at < 1.3 and data == b"STATUS\n" for at, data in writes))
         self.assertFalse(any(at < 1.5 and b"STOP" in data for at, data in writes))
 

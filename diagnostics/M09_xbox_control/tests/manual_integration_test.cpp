@@ -89,29 +89,46 @@ int main(int argc, char **argv) {
             stream(250, 300, 500);
             CHECK(simulated::actualYaw() > yaw && simulated::actualPitch() > pitch);
             CHECK(carriageMotor->getCurrentPosition() == 0 && !carriageMotor->isRunning());
-            CHECK(manualYaw.rate == YAW_SLEW_SPEED_HZ / 4 && manualPitch.rate == PITCH_TRAVEL_SPEED_HZ * 3 / 10);
+            CHECK(manualYaw.rate == MANUAL_YAW.maxSpeedHz / 4 && manualPitch.rate == MANUAL_PITCH.maxSpeedHz * 3 / 10);
             const size_t commands = simulated::commands.size();
             stream(500, 500, 200); CHECK(simulated::commands.size() == commands);
             if (scenario == "rates") {
-                stream(1000, 1000, 200);
-                CHECK(manualYaw.rate == YAW_SLEW_SPEED_HZ && manualPitch.rate == PITCH_TRAVEL_SPEED_HZ);
-                CHECK(simulated::motors[0].acceleration == YAW_SLEW_ACCELERATION);
-                CHECK(simulated::motors[1].acceleration == PITCH_TRAVEL_ACCELERATION);
+                stream(1000, 1000, 360);
+                CHECK(manualYaw.rate == MANUAL_YAW.maxSpeedHz && manualPitch.rate == MANUAL_PITCH.maxSpeedHz);
+                CHECK(fabs(simulated::motors[0].velocity) == MANUAL_YAW.maxSpeedHz);
+                CHECK(fabs(simulated::motors[1].velocity) == MANUAL_PITCH.maxSpeedHz);
+                CHECK(yawMotor->getAcceleration() == MANUAL_YAW.acceleration);
+                CHECK(pitchMotor->getAcceleration() == MANUAL_PITCH.acceleration);
+                CHECK(yawMotor->linearAccelerationSteps == MANUAL_YAW.easingSteps);
+                CHECK(pitchMotor->linearAccelerationSteps == MANUAL_PITCH.easingSteps);
+                stream(500, 500, 160);
+                CHECK(yawMotor->getAcceleration() == MANUAL_YAW.deceleration);
+                CHECK(pitchMotor->getAcceleration() == MANUAL_PITCH.deceleration);
+                CHECK(simulated::commands.size() == commands);
             }
             if (scenario == "reverse") {
-                stream(-250, -250, 1300);
+                stream(1000, 1000, 360);
+                const auto reverseAt = millis();
+                line("JOG -250 -250");
+                CHECK(manualYaw.braking && manualPitch.braking && simulated::commands.size() == commands);
+                CHECK(yawMotor->getAcceleration() == MANUAL_YAW.deceleration);
+                CHECK(pitchMotor->getAcceleration() == MANUAL_PITCH.deceleration);
+                stream(-250, -250, 350);
                 CHECK(manualYaw.direction == -1 && manualPitch.direction == -1);
+                CHECK(simulated::commands.size() == commands + 2);
                 for (size_t i = commands; i < simulated::commands.size(); ++i) {
                     const auto &command = simulated::commands[i];
                     CHECK(!command.wasBraking && command.continuous);
                     const auto &motor = simulated::motors[command.stepPin == 33 ? 0 : 1];
-                    CHECK(command.at - motor.stoppedAt >= PRECISION_OBSERVE_MS);
+                    CHECK(command.at - motor.stoppedAt >= MANUAL_REVERSAL_SETTLE_MS);
+                    CHECK(command.at - reverseAt <= 300);
                 }
             }
             stream(0, 0, 1500);
             CHECK(manualActive && manualMotorsStopped() && !commandWatchdog.armed());
             const size_t centeredCommands = simulated::commands.size();
             advance(1000); CHECK(simulated::commands.size() == centeredCommands); stop();
+            CHECK(yawMotor->linearAccelerationSteps == 0 && pitchMotor->linearAccelerationSteps == 0);
         } else if (scenario == "missing_encoders" || scenario == "bad_magnet" ||
                    scenario == "no_orientation_limits" || scenario == "frozen_feedback" || scenario == "stop_without_encoders") {
             Wire.encoder.present = Wire1.encoder.present = scenario != "missing_encoders";

@@ -9,21 +9,24 @@ from xbox_control import ManualSession, arguments, stick_command
 
 class InputTests(unittest.TestCase):
     def test_center_and_noise_are_exact_zero(self):
-        for value in (-0.15, -0.05, 0, 0.05, 0.15):
+        for value in (-0.10, -0.05, 0, 0.05, 0.10):
             self.assertEqual(stick_command(value), 0)
+        self.assertEqual(stick_command(0.102), 1)
+        self.assertEqual(stick_command(0.11, deadband=0.12), 0)
 
     def test_continuous_curve_limits_and_signs(self):
         commands = [stick_command(i / 1000) for i in range(1001)]
         self.assertEqual(commands, sorted(commands))
-        self.assertLessEqual(max(b - a for a, b in zip(commands, commands[1:])), 1)
-        self.assertEqual(commands[-1], 250)
-        self.assertEqual(stick_command(-1), -250)
-        self.assertEqual(stick_command(-1, invert=True), 250)
-        self.assertEqual(stick_command(1, scale=1), 1000)
-        self.assertEqual(stick_command(1.1), 250)
+        self.assertLessEqual(max(b - a for a, b in zip(commands, commands[1:])), 2)
+        self.assertEqual(commands[-1], 1000)
+        self.assertEqual(stick_command(0.5), 284)
+        self.assertEqual(stick_command(-1), -1000)
+        self.assertEqual(stick_command(-1, invert=True), 1000)
+        self.assertEqual(stick_command(1, scale=0.25), 250)
+        self.assertEqual(stick_command(1.1), 1000)
 
     def test_release_has_no_smoothed_tail(self):
-        self.assertEqual([stick_command(v) for v in (1, 1, 0, 0)], [250, 250, 0, 0])
+        self.assertEqual([stick_command(v) for v in (1, 1, 0, 0)], [1000, 1000, 0, 0])
 
     def test_nonfinite_rejected(self):
         for value in (float("nan"), float("inf"), -float("inf")):
@@ -35,12 +38,18 @@ class InputTests(unittest.TestCase):
         self.assertEqual((args.yaw_axis, args.pitch_axis, args.speed_scale), (0, 1, 1.0))
         self.assertEqual(arguments(["--speed-scale", "0.25"]).speed_scale, 0.25)
         self.assertEqual(args.carriage_axis, 2)
+        self.assertEqual((args.yaw_deadband, args.pitch_deadband, args.height_deadband, args.deadband),
+                         (0.10, 0.10, 0.12, 0.15))
+        args_override = arguments(["--deadband", "0.16", "--height-deadband", "0.09"])
+        self.assertEqual((args_override.yaw_deadband, args_override.pitch_deadband,
+                          args_override.height_deadband, args_override.deadband), (0.16, 0.16, 0.09, 0.16))
         self.assertFalse(args.invert_carriage)
         self.assertTrue(arguments(["--invert-carriage"]).invert_carriage)
         self.assertEqual(arguments(["--speed-scale", "1"]).speed_scale, 1.0)
         for flags in (["--speed-scale", "nan"], ["--speed-scale", "1.1"], ["--deadband", "0"],
                       ["--pitch-axis", "2"], ["--controller", "-1"],
-                      ["--carriage-axis", "1"], ["--carriage-axis", "-1"]):
+                      ["--carriage-axis", "1"], ["--carriage-axis", "-1"],
+                      ["--pitch-deadband", "nan"], ["--height-deadband", "0.51"]):
             with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 arguments(flags)
 

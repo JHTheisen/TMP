@@ -9,18 +9,21 @@ from contextlib import contextmanager
 from copy import copy
 import threading
 import time
+from stepped_playback import CameraPreflight
 
 
 class ControlWorker:
     COMMAND_MAX_AGE = .250
 
     def __init__(self, port, session, auto, encoder_setup, log, *, clock=time.monotonic,
-                 safety_input=None, camera=None):
+                 safety_input=None, camera=None, camera_factory=None):
         self.port, self.session, self.auto = port, session, auto
         self.encoder_setup, self.log, self.clock = encoder_setup, log, clock
         self.safety_input = safety_input
         self.camera = camera
+        self.camera_factory = camera_factory
         self.camera_event = None
+        self.camera_session = None
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.condition = threading.Condition(self.lock)
@@ -36,7 +39,7 @@ class ControlWorker:
         self.last_ui = clock()
         self.native_takeover = False
         self.native_abort = False
-        self.photo_timing = ""
+        self.photo_status = ("", "", "", "")
         self.thread = threading.Thread(target=self._run, name="gimbal-control", daemon=True)
         self.thread.start()
 
@@ -71,7 +74,7 @@ class ControlWorker:
             self.check()
             if data.strip() in (b"STOP", b"X") and self.camera_event is not None:
                 self.camera.cancel(self.camera_event)
-                if self.auto.stepped is not None:
+                if self.auto.camera_pending is self.camera_event:
                     self.auto.cancel(self.clock(), "Photography canceled; an issued exposure may still finish.")
             # STOP/abort are barriers: earlier unsent movement cannot follow them.
             if data.strip() == b"STOP":
@@ -83,6 +86,13 @@ class ControlWorker:
             elif data.strip() == b"X":
                 self.commands.clear()
                 self.abort = True
+            # Unsent live velocity can be replaced by the newer sample. Keep
+            # protocol barriers, deliberate raw commands and expiry checks.
+            elif not raw_command and data.startswith(b"JOG ") and self.commands:
+                queued, previous, previous_raw, _ = self.commands[-1]
+                if (not previous_raw and previous.startswith(b"JOG ") and
+                        self.clock() - queued < self.COMMAND_MAX_AGE):
+                    self.commands.pop()
             if len(self.commands) >= 64:
                 raise RuntimeError("Communications command queue full")
             self.commands.append((self.clock() if created_at is None else created_at,
@@ -98,7 +108,15 @@ class ControlWorker:
             session.encoder_status_at = dict(session.encoder_status_at)
             session.celestial_fields = dict(session.celestial_fields)
             auto.frames = dict(auto.frames)
+            auto.photo_camera_status = dict(auto.photo_camera_status)
             return session, auto, auto.display_lines()
+
+    def _photo_transition(self, phase, plan):
+        if self.auto.phase == phase or (plan is None and self.auto.stepped is None):
+            return
+        folder = self.camera_session.folder if self.camera_session is not None else "pending"
+        plan = self.auto.stepped or plan
+        self.log.event("PHOTO_PHASE", f"session={folder} waypoint_index={plan.index} {phase}->{self.auto.phase} {self.auto.note}")
 
     def _write(self, data, raw=False, raw_text=""):
         if raw:
@@ -131,12 +149,14 @@ class ControlWorker:
                 continue
             self.log.received(line, now)
             was_celestial = self.auto.action == "celestial"
-            was_photo = self.auto.stepped is not None
+            photo, phase = self.auto.stepped, self.auto.phase
+            was_manual = self.session.state in ("arming", "active")
             self.session.receive(line, now)
             self.auto.receive(line, now)
+            self._photo_transition(phase, photo)
             if (self.session.state == "fault" or line.startswith("M09_xbox_control:") or
                     (was_celestial and self.auto.action != "celestial") or
-                    (was_photo and self.auto.stepped is None)):
+                    (photo is not None and self.auto.stepped is None)):
                 # Drop stale motion, preserving operator safety commands. The
                 # GUI marks B as locally faulted before its X reaches the port;
                 # buffered telemetry must not swallow that unsent abort.
@@ -144,6 +164,11 @@ class ControlWorker:
                         if entry[1].strip() in (b"X", b"STOP", b"STATUS")]
                 self.commands.clear()
                 self.commands.extend(safe)
+            elif was_manual and self.session.state == "idle":
+                # A rejection or stop may arrive with a fresh JOG in the
+                # queue. Discard that sample before the GUI sees the state change.
+                self.commands = deque(entry for entry in self.commands
+                                      if entry[2] or not entry[1].startswith(b"JOG "))
             configuring = self.encoder_setup.pending
             self.encoder_setup.receive(line)
             if configuring and self.encoder_setup.phase == "done":
@@ -160,10 +185,6 @@ class ControlWorker:
     def _service(self):
         now = self.clock()
         self._receive(now)
-        if self.auto.photo_timing != self.photo_timing:
-            self.photo_timing = self.auto.photo_timing
-            if self.photo_timing:
-                self.log.event("PHOTO_TIMING", self.photo_timing)
         # Independent Xbox polling matters particularly inside Windows modal SDL
         # window operations. Neutral/focus loss never cancels an automatic mode.
         if self.safety_input is not None:
@@ -203,42 +224,88 @@ class ControlWorker:
             if command is not None:
                 self._write(command)
         if self.auto.enabled and self.port is not None:
+            phase, photo = self.auto.phase, self.auto.stepped
+            if self.camera is not None:
+                self._poll_camera(now)
             started = self.clock()
             command = self.auto.frame(now)
             self.log.timing("AutoSession.frame", self.clock() - started)
             if command is not None:
                 self.log.event("AUTO_TX", repr(command))
                 self._write(command)
-            # frame() first applies telemetry/deadline faults. Late camera
-            # results must never win over a STOP, abort, reset or lost link.
-            if self.camera is not None:
-                if self.camera_event is not None and self.auto.camera_pending is not self.camera_event:
-                    self.camera.cancel(self.camera_event)
-                    self.camera_event = None
-                result = self.camera.poll()
-                if result is not None:
-                    error = result.error or ("No verified image returned" if not result.images else "")
-                    accepted = self.auto.camera_completed(result.request, now, error)
-                    self.log.event("CAMERA_RESULT", f"accepted={accepted} error={error!r} report={result.report_path} images={result.images}")
-                    if result.request is self.camera_event:
-                        self.camera_event = None
-                    if accepted and error:
-                        self._drop_queued_motion()
             for event in self.auto.take_camera_events():
-                self.log.event("CAMERA_TRIGGER", f"segment={event.segment}/{event.segments} epoch={event.epoch} steps={event.steps} at={event.requested_at:.3f} hook=NIKON_DCC")
+                preparation = isinstance(event, CameraPreflight)
+                if preparation:
+                    self.log.event("CAMERA_PREFLIGHT", f"destination={event.destination!r} photos={event.segments}")
+                else:
+                    self.log.event("CAMERA_TRIGGER", f"segment={event.segment}/{event.segments} epoch={event.epoch} steps={event.steps} at={event.requested_at:.3f} session={getattr(self.camera_session, 'folder', '')}")
                 error = "Camera unavailable or previous capture still draining; no retry"
                 try:
-                    submitted = self.camera is not None and self.camera.submit(event)
+                    if self.camera is None and self.camera_factory is not None:
+                        self.camera = self.camera_factory()
+                    options = ({"preparation": True} if preparation else
+                               {"session": self.camera_session} if self.camera_session is not None else {})
+                    submitted = self.camera is not None and self.camera.submit(event, **options)
                 except Exception as failure:
                     submitted, error = False, f"Camera submission failed: {failure}"
                 if not submitted:
-                    self.auto.camera_completed(event, now, error)
+                    self.auto.camera_failed(now, error)
                     self._drop_queued_motion()
                 else:
                     self.camera_event = event
+            self._photo_transition(phase, photo)
+        photo_status = self.auto.photo_timing, self.auto.photo_actual, self.auto.photo_progress, self.auto.photo_estimate
+        if photo_status != self.photo_status:
+            for tag, old, new in zip(("PHOTO_TIMING", "PHOTO_ACTUAL", "PHOTO_PROGRESS", "PHOTO_ESTIMATE"), self.photo_status, photo_status):
+                if new and new != old:
+                    self.log.event(tag, new)
+            self.photo_status = photo_status
         if self.port is not None and now >= self.next_status:
             self._write(b"STATUS\n")
             self.next_status = now + .5
+
+    def _poll_camera(self, now):
+        if self.camera_event is not None and self.auto.camera_pending is not self.camera_event:
+            self.camera.cancel(self.camera_event)
+            self.camera_event = None
+        if self.camera_session is not None and self.auto.camera_session is not self.camera_session:
+            self.camera.watch_destination(None)
+            self.camera_session = None
+        # A late result must not extend an expired motion or telemetry lease.
+        if ((self.auto.deadline is not None and now >= self.auto.deadline) or
+                (self.auto.camera_deadline is not None and now >= self.auto.camera_deadline) or
+                (self.auto.last_rx is not None and now - self.auto.last_rx > 3.0)) and self.auto.busy:
+            return
+        if self.camera_session is not None:
+            error = self.camera.destination_error()
+            if error:
+                self.auto.camera_failed(now, error)
+                if self.camera_event is not None:
+                    self.camera.cancel(self.camera_event)
+                self._drop_queued_motion()
+        if self.camera_session is not None or isinstance(self.camera_event, CameraPreflight):
+            for progress in self.camera.poll_progress():
+                self.log.event("CAMERA_EVENT", f"{progress.event} at={progress.timestamp} shot={getattr(progress.request, 'segment', '-')} session={getattr(self.camera_session, 'folder', '')} {progress.detail}")
+                self.auto.camera_update(progress, now)
+        result = self.camera.poll()
+        if result is None:
+            return
+        error = result.error
+        if isinstance(result.request, CameraPreflight):
+            error = error or ("No camera session returned" if result.session is None else "")
+            accepted = self.auto.camera_prepared(result.request, now, result.session, error)
+            if accepted and not error:
+                self.camera_session = result.session
+                self.camera.watch_destination(result.session)
+        else:
+            error = error or ("No verified image returned" if not result.images else "")
+            accepted = self.auto.camera_completed(result.request, now, error)
+        tag = "CAMERA_PREFLIGHT_RESULT" if isinstance(result.request, CameraPreflight) else "CAMERA_RESULT"
+        self.log.event(tag, f"accepted={accepted} error={error!r} report={result.report_path} images={result.images}")
+        if result.request is self.camera_event:
+            self.camera_event = None
+        if accepted and error:
+            self._drop_queued_motion()
 
     def _drop_queued_motion(self):
         safe = [entry for entry in self.commands if entry[1].strip() in (b"X", b"STOP", b"STATUS")]

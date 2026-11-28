@@ -27,6 +27,7 @@ void samples(uint32_t duration, bool renew = true) {
         celestialSafety();
         if (poseStopping) servicePoseStop();
         else if (celestialActive()) serviceCelestialTrackAxis(yawAxis, millis(), millis());
+        serviceSerialOutput();
     }
 }
 void zero() {
@@ -49,10 +50,29 @@ int main(int argc, char **argv) {
     simulated::motors[0].stepPauses = true;
     simulated::motors[0].degreesPerStep = 1.0 / YAW_TRACK_PULSES_PER_DEG;
     const bool positive = scenario == "positive_zero_negative";
-    demand(positive ? 0.020 : -0.020, 0); samples(300); active();
+    demand(positive ? 0.020 : scenario == "saturn_brake" ? -0.006 : -0.020, 0); samples(300); active();
     CHECK(yawAxis.motion == Motion::TRACK && celestialTrackAxes[0].runConfirmed);
     const auto starts = simulated::commands.size();
-    if (scenario == "unexpected_stop") {
+    if (scenario == "saturn_brake") {
+        // November 27: last request 6 mHz, old applied period 8.85 s, three
+        // remaining ramp steps. The former calculation waited about 670 s.
+        simulated::motors[0].appliedPeriodUs = 8849557;
+        simulated::motors[0].slowStopSteps = 3;
+        simulated::forceStopDrainMs = 400;
+        demand(-0.224354, 0.221771); samples(100);
+        CHECK(celestialTrackAxes[0].zeroStopping);
+        CHECK(simulated::forceStops == 1);
+        const double oldCorrection = celestialTrackAxes[0].correction;
+        fixedResidual = 0.35; // New feedback while the stopped queue drains.
+        samples(200);
+        CHECK(celestialTrackAxes[0].zeroStopping);
+        CHECK(celestialTrackAxes[0].correction > oldCorrection);
+        CHECK(simulated::commands.size() == starts);
+        samples(650); active();
+        CHECK(celestialTrackAxes[0].runConfirmed && yawAxis.slewDirection == -1);
+        CHECK(simulated::commands.size() == starts + 1);
+        CHECK(Serial.output.find("CELESTIAL_AXIS_RESTART id=71 axis=YAW") != std::string::npos);
+    } else if (scenario == "unexpected_stop") {
         simulated::motors[0].drive = simulated::Drive::IDLE;
         samples(200);
         CHECK(poseStopping || commandIdle());

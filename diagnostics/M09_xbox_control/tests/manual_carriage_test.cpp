@@ -23,7 +23,23 @@ int main(int argc,char **argv) {
     if(scenario=="sensor_independent") simulated::busBInitFails=true;
     setup(); advance(50); CHECK(commandIdle());
     line("JOG 0 0 0"); CHECK(manualActive);
-    if(scenario=="delayed_start") {
+    if(scenario=="slow_reverse") {
+        simulated::motors[2].stepPauses=true;
+        simulated::forceStopDrainMs=15;
+        stream(1,380); // 3 Hz, so a pending FAS step period can last 333 ms.
+        const auto epoch=keyframeEpoch;
+        const auto position=carriageMotor->getCurrentPosition();
+        const auto count=simulated::commands.size();
+        line("JOG 0 0 -1");
+        CHECK(manualCarriage.braking && carriageMotor->isRunning());
+        CHECK(simulated::commands.size()==count && simulated::forceStops==1);
+        stream(-1,60);
+        CHECK(manualCarriage.direction==-1 && simulated::commands.size()==count+1);
+        CHECK(carriageMotor->getCurrentPosition()==position);
+        stream(-500,60);
+        CHECK(manualCarriage.direction==-1 && simulated::commands.size()==count+2);
+        CHECK(manualCarriage.rate==MANUAL_HEIGHT.maxSpeedHz/2 && keyframeEpoch==epoch);
+    } else if(scenario=="delayed_start") {
         simulated::continuousStartDelayMs=250;
         stream(500,320);
         CHECK(manualActive && carriageMotor->isRunning());
@@ -45,8 +61,9 @@ int main(int argc,char **argv) {
         CHECK(!yawMotor->isRunning() && !pitchMotor->isRunning());
         if(scenario=="rates") {
             const auto count=simulated::commands.size(); stream(100,1500);
-            CHECK(count==simulated::commands.size() && manualCarriage.rate==CARRIAGE_MAX_SPEED_HZ/10);
-            CHECK(simulated::motors[2].acceleration==CARRIAGE_ACCELERATION);
+            CHECK(count==simulated::commands.size() && manualCarriage.rate==MANUAL_HEIGHT.maxSpeedHz/10);
+            CHECK(carriageMotor->getAcceleration()==MANUAL_HEIGHT.deceleration);
+            CHECK(carriageMotor->linearAccelerationSteps==MANUAL_HEIGHT.easingSteps);
         } else if(scenario=="reverse") {
             stream(-1000,2200); CHECK(manualCarriage.direction==-1 && carriageMotor->getCurrentSpeedInMilliHz()<0);
             for(const auto &command:simulated::commands) CHECK(!command.wasBraking && command.continuous);
@@ -62,5 +79,6 @@ int main(int argc,char **argv) {
         } else if(scenario!="axes" && scenario!="unbounded" && scenario!="sensor_independent") return 2;
     }
     line("STOP"); advance(2200); CHECK(commandIdle() && manualReady() && manualMotorsStopped());
+    CHECK(carriageMotor->linearAccelerationSteps==0);
     std::printf("PASS carriage: %s\n",scenario.c_str());
 }

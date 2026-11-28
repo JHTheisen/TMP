@@ -195,6 +195,9 @@ class CelestialUiTests(unittest.TestCase):
                     self.rx += b"M09 ABORTED\n"
                 elif verb == b"CELESTIAL_TEST_UPDATE":
                     self.mode = "BUSY"
+                elif verb == b"CELESTIAL_SAMPLE" and self.mode == "READY":
+                    ident = int(data.split()[1])
+                    self.rx += f"CELESTIAL_POINTING id={ident} heading=100 pitch=30 age_ms=10\n".encode()
                 elif verb == b"CELESTIAL_GOTO":
                     self.celestial_id = int(data.split()[1])
                     self.mode = "BUSY"
@@ -362,7 +365,8 @@ class CelestialUiTests(unittest.TestCase):
         self.assertIn("TRACK HERE | RA=5.250000 h Dec=+22.500000 deg", auto.celestial_status)
         self.assertTrue(any(data.startswith(b"CELESTIAL_GOTO ") for _, data in writes))
         self.assertTrue(any("TRACK HERE" in row for row in rows))
-        self.assertIn("CELESTIAL_REQUEST TRACK HERE captured", log)
+        self.assertIn("CELESTIAL_REQUEST TRACK HERE | Waiting", log)
+        self.assertIn("CELESTIAL_POINTING id=", log)
         self.assertTrue(session.auto_mode)
 
     def test_track_here_missing_orientation_reports_failure_and_manual_continues(self):
@@ -372,7 +376,7 @@ class CelestialUiTests(unittest.TestCase):
             until=2.3, real_session=True, gui_entry=True, orientation=False)
         self.assertEqual(result, 0)
         self.assertEqual(auto.phase, "READY")
-        self.assertTrue(any(at >= 1.8 and data == b"JOG 0 585 0\n" for at, data in writes))
+        self.assertTrue(any(at >= 1.8 and data == b"JOG 0 665 0\n" for at, data in writes))
         self.assertTrue(any("TRACK HERE needs" in row for row in rows))
         self.assertIn("CELESTIAL_NOT_SENT TRACK HERE needs", log)
         self.assertEqual(session.state, "active")
@@ -420,7 +424,7 @@ class CelestialUiTests(unittest.TestCase):
         self.assertEqual(after[0], b"STOP\n")
         jogs = [data for data in after if data.startswith(b"JOG ")]
         self.assertEqual(jogs[0], b"JOG 0 0 0\n")
-        self.assertIn(b"JOG 0 585 0\n", jogs[1:])
+        self.assertIn(b"JOG 0 665 0\n", jogs[1:])
         self.assertFalse(any(data.startswith(b"CELESTIAL_") for data in after))
         self.assertFalse(session.raw_mode)
         self.assertEqual(auto.phase, "READY")
@@ -438,7 +442,7 @@ class CelestialUiTests(unittest.TestCase):
                 jogs = [data for data in after if data.startswith(b"JOG ")]
                 self.assertGreaterEqual(len(jogs), 2)
                 self.assertEqual(jogs[0], b"JOG 0 0 0\n")
-                self.assertIn(b"JOG 0 585 0\n", jogs[1:])
+                self.assertIn(b"JOG 0 665 0\n", jogs[1:])
                 self.assertFalse(any(data.startswith(b"CELESTIAL_") for data in after))
                 self.assertFalse(session.raw_mode)
                 self.assertEqual(auto.phase, "READY")
@@ -535,7 +539,7 @@ class CelestialUiTests(unittest.TestCase):
                 self.assertEqual(after[0], b"STOP\n")
                 jogs = [data for data in after if data.startswith(b"JOG")]
                 self.assertEqual(jogs[0], b"JOG 0 0 0\n")
-                self.assertIn(b"JOG 0 585 0\n", jogs[1:])
+                self.assertIn(b"JOG 0 665 0\n", jogs[1:])
                 self.assertFalse(session.raw_mode)
                 self.assertNotIn(b"CELESTIAL_TEST_UPDATE\n", after)
 

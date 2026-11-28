@@ -36,7 +36,7 @@ struct PlantMotor {
     // pause, while forceStop drains only the already queued short commands.
     bool stepPauses = false, failContinuousStart = false, queueNeverStarts = false, forceStopFails = false;
     uint32_t nextStepAt = 0, appliedPeriodUs = 0, forceDrainUntil = 0;
-    unsigned brakingSteps = 0;
+    unsigned brakingSteps = 0, slowStopSteps = 1;
 };
 struct MoveCommand {
     uint8_t stepPin;

@@ -29,6 +29,40 @@ uint32_t next(RampGenerator &ramp, queue_end_s &end) {
     end.count_up = cmd.command.count_up;
     return cmd.command.ticks * (cmd.command.steps ? cmd.command.steps : 1U);
 }
+
+void checkManualRamp() {
+    RampGenerator ramp = {};
+    queue_end_s end = {};
+    ramp.init();
+    const uint32_t fullSpeedTicks = TICKS_PER_S / 3200;
+    ramp.setSpeedInTicks(fullSpeedTicks);
+    ramp.setLinearAcceleration(8);
+    assert(ramp.setAcceleration(10500) == 0);
+    assert(ramp.startRun(true) == MOVE_OK);
+    uint32_t elapsed = 0;
+    while (ramp.getCurrentPeriodInTicks() > fullSpeedTicks) {
+        const uint32_t ticks = next(ramp, end);
+        assert(ticks > 0);
+        elapsed += ticks;
+        assert(elapsed < TICKS_PER_S * 4 / 10);
+    }
+
+    assert(ramp.setAcceleration(14000) == 0);
+    ramp.applySpeedAcceleration();
+    ramp.initiateStop();
+    elapsed = 0;
+    const int32_t brakingPosition = end.pos;
+    while (ramp.isRampGeneratorActive()) {
+        elapsed += next(ramp, end);
+        assert(elapsed < TICKS_PER_S * 3 / 10);
+        assert(end.pos >= brakingPosition);
+    }
+    assert(end.pos > brakingPosition && end.pos - brakingPosition < 450);
+    assert(ramp.setAcceleration(10500) == 0);
+    assert(ramp.startRun(false) == MOVE_OK);
+    next(ramp, end);
+    assert(!end.count_up);
+}
 }
 int main() {
     RampGenerator ramp = {};
@@ -85,4 +119,6 @@ int main() {
         assert(next(ramp, end) == 0 && !ramp.isRampGeneratorActive());
     }
     puts("PASS installed FAS: long pause, normal stop, forced stop, continuous restart");
+    checkManualRamp();
+    puts("PASS installed FAS: eased JOG launch, separate braking ramp, stopped reversal");
 }

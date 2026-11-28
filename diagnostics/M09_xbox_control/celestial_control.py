@@ -58,10 +58,10 @@ class CoordinateWorker:
             self._thread.start()
 
     def capture(self, generation, horizontal, now):
-        # Timestamp the pointing at the button press, before an optional first
-        # Astropy import can delay the worker's inverse transform.
+        # Preserve the stopped encoder measurement time through a slow import
+        # or coordinate conversion. Callers without a timestamp use current UTC.
         captured = HorizontalTarget(horizontal.azimuth_deg, horizontal.altitude_deg,
-                                    self._utc_clock(), horizontal.warnings)
+                                    horizontal.utc or self._utc_clock(), horizontal.warnings)
         self._replace(self._jobs, ("capture", generation, captured, now))
         if self._thread is None:
             self._thread = threading.Thread(target=self._run, name="celestial-coordinates", daemon=True)

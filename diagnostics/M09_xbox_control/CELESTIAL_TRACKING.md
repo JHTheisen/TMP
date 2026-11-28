@@ -35,11 +35,35 @@ them physically. GOTO timing estimates learned from encoder-measured displacemen
 are separate and cannot overwrite TRACK rate conversion.
 
 Low-speed protections retain millihertz rates, a 5 mHz representable floor,
-queue-start confirmation with one bounded retry, delayed step-period-aware
-reversal braking, bounded zero-demand queue cancellation and explicit STOP.
+queue-start confirmation with one bounded retry, and explicit STOP. Zero or
+reversing demand cancels the unqueued pause of a running axis with an applied
+period of at least one second. Faster motion decelerates normally. Both paths
+give the old queue 3 seconds to stop before reporting a tracking failure. A
+material increase in speed can also replace an old long pause. The residual
+controller keeps processing fresh encoder samples during braking and zero-rate
+hold. A restart waits for a drained queue, a fresh stopped sample and a demand
+direction that has persisted for 250 ms.
 Subminimum rates become zero, never an upward speed clamp. Numerical tolerance
 at exactly 5 mHz prevents floating-point roundoff toggling zero/run. No-progress
 checking accounts for slow step periods before rejecting missing response.
+
+GOTO acquisition and exposure stability are separate. The same TRACK controller
+serves named targets, RA/Dec and TRACK HERE. `TRACK STABLE` requires 10 seconds
+with both sample-time position errors within 0.10 degrees, fresh feedback and
+two observed encoder advances for each axis expected to move. A nearly stationary
+axis can qualify without moving when its nominal one-minute travel is at most
+0.004 degrees. Missing travel is compared with a budget of one encoder count
+plus one STEP. A slow axis may need longer to provide enough evidence, and the
+dashboard expires a quality report after 1.5 seconds. This is an encoder-based
+status. It does not trigger the camera, measure pitch backlash downstream of
+the encoder, guarantee a star-trail limit, or compensate for field rotation.
+
+TRACK HERE waits for STOP/READY, then requests `CELESTIAL_SAMPLE id`. The mount
+must stay idle while both encoders produce fresh readings at least 100 ms after
+the request reaches firmware. The host uses the matching `CELESTIAL_POINTING`
+reply, estimating sample UTC from receipt UTC minus the reported sample age.
+The existing north reference and optical offsets are then inverted and the
+same sky tracker takes over. The UTC estimate includes serial transit latency.
 
 The independent 150 ms feedback watchdog stops motors if foreground processing
 stalls. Invalid encoder feedback ends automatic operation; reacquired samples do
@@ -59,7 +83,9 @@ magnet_good, status, age_ms and failure count. `CELESTIAL_STATE` distinguishes
 targets/errors from measured orientation and reports encoder availability.
 It also reports the positive-coordinate step signs and signed driver motor rates.
 `CELESTIAL_RATE` distinguishes configured motor conversion, nominal feed-forward,
-residual correction and commanded motor rate. Calibration messages report
+residual correction, commanded motor rate and driver-applied rate. The half-second
+state report includes measured angles and tracking quality. Low-rate stop and
+restart events are logged with axis and rate details. Calibration messages report
 configuration, explicit reference capture or reference loss. Keyframe snapshots
 retain generated step positions and epochs, with optional encoder orientation.
 

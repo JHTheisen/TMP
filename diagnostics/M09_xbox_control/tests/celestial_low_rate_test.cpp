@@ -26,13 +26,16 @@ void advance(uint32_t duration) {
         loop();
     }
 }
-void begin() {
+void calibrate() {
     encoderReferences[0].configure(360.0 / (0.18 * YAW_TRACK_PULSES_PER_DEG));
     encoderReferences[1].configure(360.0 / (0.225 * PITCH_TRACK_PULSES_PER_DEG));
     CHECK(encoderReferences[0].setZero(sensorSnapshot.positions[0], millis()));
     CHECK(encoderReferences[1].setZero(sensorSnapshot.positions[1], millis()));
     serviceEncoders();
-    yawTarget = orientation.heading; pitchTarget = physicalPitch();
+}
+void begin(double pitchOffset = 0) {
+    calibrate();
+    yawTarget = orientation.heading; pitchTarget = physicalPitch() + pitchOffset;
     updateAt = millis(); sequence = 0;
     beginCelestial(71, yawTarget, pitchTarget);
     advance(1300);
@@ -70,14 +73,52 @@ int main(int argc, char **argv) {
         simulated::motors[i].degreesPerStep = 1.0 /
             (i == 0 ? YAW_TRACK_PULSES_PER_DEG : PITCH_TRACK_PULSES_PER_DEG);
     }
-    begin();
+    if (scenario == "stopped_sample") {
+        calibrate();
+        simulated::serialInput += "CELESTIAL_SAMPLE 71\n";
+        advance(90);
+        CHECK(Serial.output.find("CELESTIAL_POINTING id=71") == std::string::npos);
+        advance(180);
+        CHECK(Serial.output.find("CELESTIAL_POINTING id=71 heading=0.00000 pitch=0.00000 age_ms=") != std::string::npos);
+        Wire.encoder.requestLength = 2;
+        simulated::serialInput += "CELESTIAL_SAMPLE 72\n";
+        advance(900);
+        CHECK(Serial.output.find("CELESTIAL_POINTING id=72") == std::string::npos);
+        CHECK(Serial.output.find("CELESTIAL_REJECTED id=72") != std::string::npos);
+        CHECK(commandIdle() && poseMotorsStopped());
+        return 0;
+    }
+    begin(scenario == "handoff" ? 0.31 : 0);
+    if (scenario == "handoff") {
+        CHECK(celestialQuality == TrackQuality::SETTLING);
+        CHECK(fabs(pitchAxis.error) > CELESTIAL_STABLE_ERROR_DEG);
+        advance(3500);
+        CHECK(celestialQuality == TrackQuality::SETTLING);
+        return 0;
+    }
+    if (scenario == "tracking_quality") {
+        rate(.22); advance(8000);
+        CHECK(celestialQuality == TrackQuality::SETTLING);
+        advance(14000);
+        CHECK(celestialQuality == TrackQuality::STABLE);
+        // The STEP queue still runs but the next encoder counts never arrive.
+        simulated::motors[0].physicalSign = 0;
+        advance(12000); active();
+        CHECK(celestialQuality == TrackQuality::NO_PROGRESS);
+        Wire.encoder.requestLength = 2; advance(50);
+        CHECK(celestialQuality == TrackQuality::FEEDBACK_LOST || !celestialActive());
+        return 0;
+    }
     if (scenario == "startup_latch" || scenario == "startup_fails") {
         // Exact FAS failure: a forceStop flag left after the ramp is idle.
         yawMotor->forceStop(); pitchMotor->forceStop();
         if (scenario == "startup_fails") simulated::motors[0].failContinuousStart = true;
     }
     if (scenario == "startup_timeout") simulated::motors[0].queueNeverStarts = true;
-    rate(scenario == "pending_period" || scenario == "minimum_rate" ? 0.005 : 0.020);
+    if (scenario == "normal_reversal")
+        simulated::motors[0].stepPauses = simulated::motors[1].stepPauses = false;
+    rate(scenario == "pending_period" || scenario == "minimum_rate" || scenario == "speed_recovery" ?
+         0.005 : scenario == "normal_reversal" ? 5.0 : 0.020);
     advance(500);
     if (scenario == "startup_fails") {
         CHECK(poseStopping || commandIdle());
@@ -94,9 +135,24 @@ int main(int argc, char **argv) {
     active();
     CHECK(celestialTrackAxes[0].runConfirmed && celestialTrackAxes[1].runConfirmed);
     CHECK(yawMotor->isQueueRunning() && pitchMotor->isQueueRunning());
-    CHECK(yawMotor->getCurrentPosition() == 0 && pitchMotor->getCurrentPosition() == 0);
+    if (scenario != "normal_reversal")
+        CHECK(yawMotor->getCurrentPosition() == 0 && pitchMotor->getCurrentPosition() == 0);
     const size_t starts = simulated::commands.size();
-    if (scenario == "stable" || scenario == "minimum_rate" || scenario == "startup_latch") {
+    if (scenario == "speed_recovery") {
+        rate(0.2); advance(800); active();
+        CHECK(celestialTrackAxes[0].runConfirmed && celestialTrackAxes[1].runConfirmed);
+        CHECK(yawMotor->getPeriodInUsAfterCommandsCompleted() == 5000000);
+        CHECK(simulated::commands.size() == starts + 2);
+        CHECK(Serial.output.find("reason=RATE_INCREASE method=CANCEL_PAUSE") != std::string::npos);
+    } else if (scenario == "normal_reversal") {
+        const auto gentleStops = simulated::gentleStops;
+        const auto forceStops = simulated::forceStops;
+        rate(-5.0); advance(800); active();
+        CHECK(simulated::gentleStops == gentleStops + 2);
+        CHECK(simulated::forceStops == forceStops);
+        CHECK(yawAxis.slewDirection == 1 && pitchAxis.slewDirection == -1);
+        CHECK(simulated::commands.size() == starts + 2);
+    } else if (scenario == "stable" || scenario == "minimum_rate" || scenario == "startup_latch") {
         advance(scenario == "minimum_rate" ? 210000 : 120000); active();
         CHECK(simulated::commands.size() == starts);
         CHECK(yawMotor->getCurrentPosition() < 0 && pitchMotor->getCurrentPosition() > 0);
@@ -135,7 +191,7 @@ int main(int argc, char **argv) {
             CHECK(celestialTrackAxes[0].rateMilliHz == 200);
             CHECK(yawMotor->getPeriodInUsAfterCommandsCompleted() == 200000000);
         }
-        if (scenario == "brake_stuck") simulated::motors[0].neverStops = true;
+        if (scenario == "brake_stuck") simulated::motors[0].forceStopFails = true;
         if (scenario == "sensor_pause") {
             Wire.encoder.requestLength = 2;
             advance(4000);
@@ -155,18 +211,14 @@ int main(int argc, char **argv) {
             advance(110000); active();
         } else {
             rate(scenario == "pending_period" ? -0.2 : -0.020);
-            advance(4000); active();
-            CHECK(yawAxis.motion == Motion::BRAKING && pitchAxis.motion == Motion::BRAKING);
-            CHECK(simulated::commands.size() == starts);
-            const uint32_t timeout = celestialTrackAxes[0].brakeTimeoutMs;
-            CHECK(timeout >= (scenario == "pending_period" ? 403000U : 103000U));
-            advance(timeout);
             if (scenario == "brake_stuck") {
+                advance(BRAKING_TIMEOUT_MS + 700);
                 CHECK(!celestialActive() || poseStopping);
                 CHECK(Serial.output.find("TRACK braking timed out") != std::string::npos);
                 return 0;
             }
-            active();
+            advance(800); active();
+            CHECK(Serial.output.find("method=CANCEL_PAUSE") != std::string::npos);
             CHECK(millis() - celestialTrackAxes[0].progressAt < CELESTIAL_TRACK_PROGRESS_MS);
             if (scenario == "reverse" || scenario == "pending_period") {
                 CHECK(yawAxis.motion == Motion::TRACK && pitchAxis.motion == Motion::TRACK);

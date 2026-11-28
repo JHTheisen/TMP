@@ -227,11 +227,20 @@ class OperatorDashboardTests(unittest.TestCase):
         session.receive("ENCODER_STATE bus=B available=YES valid=YES angle_deg=22", 1.9)
         session.receive("CELESTIAL_STATE id=7 mode=TRACK feedback=AS5600 encoder=AVAILABLE", 1.9)
         auto.action, auto.phase = "celestial", "CELESTIAL_TRACK"
+        auto.pending_id = 7
         auto.celestial_status = "RA=18.615639 h Dec=+38.783611 deg"
         self.draw(screen, dashboard, session, auto)
-        self.assertIn("CELESTIAL TRACKING ACTIVE", output)
+        self.assertIn("TRACK ACTIVE · UNCONFIRMED", output)
         self.assertIn("AS5600 ENCODER FEEDBACK", output)
         self.assertIn("ENC Y:OK  P:OK", output)
+        output.clear()
+        auto.receive("CELESTIAL_STATE id=7 mode=TRACK feedback=AS5600 encoder=AVAILABLE quality=STABLE", 1.9)
+        self.draw(screen, dashboard, session, auto)
+        self.assertIn("TRACK STABLE", output)
+        output.clear()
+        auto.receive("CELESTIAL_STATE id=7 mode=TRACK feedback=AS5600 encoder=AVAILABLE quality=NO_PROGRESS", 1.9)
+        self.draw(screen, dashboard, session, auto)
+        self.assertIn("TRACK DEGRADED · NO PROGRESS", output)
 
     def test_roll_is_explicitly_unavailable(self):
         screen, dashboard, session, auto = self.make_dashboard()

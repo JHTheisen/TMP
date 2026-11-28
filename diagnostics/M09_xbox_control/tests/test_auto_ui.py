@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from host_test_support import assert_stream_equivalent
 from unittest import mock
 
@@ -56,14 +57,14 @@ class AutoUiTests(unittest.TestCase):
         self.assertEqual(result, 0)
         assert_stream_equivalent(self, writes, baseline[1])
         self.assertEqual(auto.frames, baseline[3].frames)
-        self.assertTrue(any(data == b"JOG 0 585 0\n" for _, data in writes))
+        self.assertTrue(any(data == b"JOG 0 665 0\n" for _, data in writes))
         self.assertTrue(any(data.startswith(b"KEYMOVE ") for _, data in writes))
         rows = [row for _, frame in frames for row in frame]
         self.assertIn("UNAVAILABLE", rows)
         self.assertIn("STALE", rows)
         self.assertIn("12.000°", rows)
 
-    def run_ui(self, actions=(), *, until=2.5, dry_run=False, snapshots=True):
+    def run_ui(self, actions=(), *, until=2.5, dry_run=False, snapshots=True, camera=None):
         class Clock:
             now = 0.0
             def monotonic(self):
@@ -79,9 +80,16 @@ class AutoUiTests(unittest.TestCase):
         class FakeCamera:
             """Deterministic completion mailbox; no camera software/USB in UI tests."""
             result = None
-            def submit(self, request):
-                self.result = CaptureResult(request, images=("fixture.nef",))
+            def submit(self, request, *, preparation=False, session=None):
+                self.result = (CaptureResult(request, session=SimpleNamespace(folder="fixture")) if preparation
+                               else CaptureResult(request, images=("fixture.nef",)))
                 return True
+            def poll_progress(self):
+                return ()
+            def watch_destination(self, session):
+                pass
+            def destination_error(self):
+                return ""
             def poll(self):
                 result, self.result = self.result, None
                 return result
@@ -176,7 +184,7 @@ class AutoUiTests(unittest.TestCase):
                 if clock.now >= at and index not in sent:
                     sent.add(index)
                     if callable(items):
-                        items(port)
+                        values.extend(items(port) or [])
                     else:
                         values.extend(items)
             if clock.now >= until:
@@ -206,7 +214,7 @@ class AutoUiTests(unittest.TestCase):
              mock.patch.object(serial, "Serial", return_value=port) as opener, \
              mock.patch.object(xbox_control, "ManualSession", return_value=session), \
              mock.patch.object(xbox_control, "AutoSession", return_value=auto), \
-             mock.patch.object(xbox_control, "CameraWorker", return_value=FakeCamera()) as camera_factory, \
+             mock.patch.object(xbox_control, "CameraWorker", return_value=camera or FakeCamera()) as camera_factory, \
              mock.patch.object(xbox_control, "time", clock):
             result = xbox_control.main((["--dry-run"] if dry_run else []) + ["--log-dir", folder])
             log = next(Path(folder).glob("*.log")).read_text(encoding="utf-8")
@@ -241,7 +249,7 @@ class AutoUiTests(unittest.TestCase):
         result, writes, _, auto, _, _ = self.run_ui([
             (.8, tap(4)), (1.4, move), (1.6, center), (1.7, tap(5))])
         self.assertEqual(result, 0)
-        self.assertTrue(any(1.4 < at < 1.6 and data.startswith(b"JOG 0 585 0") for at, data in writes))
+        self.assertTrue(any(1.4 < at < 1.6 and data == b"JOG 0 665 0\n" for at, data in writes))
         self.assertEqual(auto.frames["A"].steps, (100, -200, 300))
         self.assertEqual(auto.frames["B"].steps, (100, -230, 300))
 
@@ -256,7 +264,7 @@ class AutoUiTests(unittest.TestCase):
                 result, writes, session, auto, _, _ = self.run_ui(actions, until=2.4)
                 self.assertEqual(result, 0)
                 self.assertTrue(any(at >= 1.9 and data == b"STOP\n" for at, data in writes))
-                self.assertTrue(any(1.9 < at < 2.1 and data.startswith(b"JOG 0 585 0") for at, data in writes))
+                self.assertTrue(any(1.9 < at < 2.1 and data == b"JOG 0 665 0\n" for at, data in writes))
                 self.assertEqual(len(auto.frames), 2)
                 self.assertEqual(len([data for _, data in writes if data.startswith((b"KEYMOVE", b"KEYRETURN"))]), 1)
 
@@ -265,7 +273,7 @@ class AutoUiTests(unittest.TestCase):
             (.7, lambda port: port.axes.__setitem__(1, -.8)), (.8, tap(4))])
         self.assertEqual(result, 0)
         self.assertIn("A", auto.frames)
-        before = [data for at, data in writes if .79 < at < 1]
+        before = [data for at, data in writes if .8 <= at < 1]
         self.assertEqual(before[:2], [b"STOP\n", b"SNAP 1\n"])
         self.assertFalse(any(data.startswith(b"JOG") for at, data in writes if at >= .8))
 
@@ -324,9 +332,97 @@ class AutoUiTests(unittest.TestCase):
         waypoints = [tuple(map(int, data.split()[3:6])) for _, data in writes if data.startswith(b"KEYMOVE ")]
         self.assertEqual(waypoints, [(127, -228, 314), (154, -255, 327), (181, -283, 341)])
         self.assertEqual(log.count("CAMERA_TRIGGER segment="), 3)
-        self.assertIn("hook=NIKON_DCC", log)
+        self.assertIn("CAMERA_PREFLIGHT_RESULT accepted=True", log)
         self.assertEqual(log.count("CAMERA_RESULT accepted=True"), 3)
         self.assertIsNone(auto.stepped)
+
+    def run_photo_ui(self, schedule, *, until, camera=None):
+        dashboard_type = xbox_control.OperatorDashboard
+        dashboard = None
+        def create_dashboard(*args, **kwargs):
+            nonlocal dashboard
+            dashboard = dashboard_type(*args, **kwargs)
+            dashboard.show_photo = True
+            dashboard.photo_segments.value = "3"
+            dashboard.photo_settle.value = "0.05"
+            dashboard.photo_post.value = "0.05"
+            dashboard.photo_exposure.value = "0.5"
+            return dashboard
+        def click(*names):
+            return lambda _: [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=dashboard.buttons[name].center)
+                              for name in names]
+        with mock.patch.object(xbox_control, "OperatorDashboard", side_effect=create_dashboard):
+            return self.run_ui([(.8, tap(4)), (1.0, lambda port: setattr(port, "positions", (181, -283, 341))),
+                                (1.1, tap(5))] + schedule(click), until=until, camera=camera)
+
+    def test_dry_run_uses_serial_returns_to_a_and_completes_at_b_without_nikon(self):
+        with mock.patch.object(xbox_control, "NikonCamera") as nikon:
+            result, writes, session, auto, frames, log = self.run_photo_ui(
+                lambda click: [(1.5, click("photo_dry_run")), (1.8, click("play_stepped"))], until=5.3)
+        nikon.assert_not_called()
+        self.assertEqual(result, 0)
+        commands = [data.split() for _, data in writes if data.startswith((b"KEYRETURN ", b"KEYMOVE "))]
+        self.assertEqual([cmd[0] for cmd in commands], [b"KEYRETURN"] + [b"KEYMOVE"] * 3)
+        self.assertEqual([tuple(map(int, cmd[3:6])) for cmd in commands],
+                         [(100, -200, 300), (127, -228, 314), (154, -255, 327), (181, -283, 341)])
+        self.assertIn("Dry Run: Simulated photo 3 of 3", [row for _, frame in frames for row in frame])
+        self.assertIn("Dry Run complete at B", auto.note)
+        self.assertEqual(log.count("PHOTO_PROGRESS Dry Run: Simulated photo"), 4)
+        self.assertNotIn("CAMERA_TRIGGER", log)
+        self.assertEqual(session.state, "active")
+
+    def test_abort_during_dry_run_motion_or_exposure_stops_the_sequence(self):
+        for at, during_exposure in ((2.35, False), (2.65, True)):
+            with self.subTest(during_exposure=during_exposure), mock.patch.object(xbox_control, "NikonCamera") as nikon:
+                result, writes, session, auto, frames, log = self.run_photo_ui(
+                    lambda click: [(1.5, click("photo_dry_run")), (1.8, click("play_stepped")), (at, tap(1))],
+                    until=3.5)
+                nikon.assert_not_called()
+                self.assertEqual(result, 0)
+                self.assertTrue(any(data == b"X\n" for _, data in writes))
+                self.assertEqual(sum(data.startswith(b"KEYMOVE ") for _, data in writes), 1)
+                self.assertFalse(any(data.startswith(b"JOG ") for stamp, data in writes if stamp >= at))
+                self.assertEqual((auto.phase, session.state), ("FAULT", "fault"))
+                self.assertIn("Simulated photo 0 of 3", auto.photo_progress)
+                self.assertEqual(any("PHOTO_CAPTURE" in rows for stamp, rows in frames if stamp < at), during_exposure)
+                self.assertNotIn("CAMERA_TRIGGER", log)
+
+    def test_switching_out_of_dry_run_stops_and_does_not_start_camera(self):
+        with mock.patch.object(xbox_control, "NikonCamera") as nikon:
+            _, writes, session, auto, _, log = self.run_photo_ui(
+                lambda click: [(1.5, click("photo_dry_run")), (1.8, click("play_stepped")),
+                               (2.65, click("photo_dry_run", "play_stepped"))], until=3.6)
+        nikon.assert_not_called()
+        self.assertEqual([data for at, data in writes if 2.65 <= at < 2.8 and data != b"STATUS\n"], [b"STOP\n"])
+        self.assertEqual(sum(data.startswith(b"KEYMOVE ") for _, data in writes), 1)
+        self.assertIn("PHOTO_MODE Camera mode selected", log)
+        self.assertIn("Press START STEPPED", auto.note)
+        self.assertIsNone(auto.stepped)
+        self.assertEqual(session.state, "active")
+
+    def test_switching_camera_to_dry_run_cancels_in_flight_capture_and_ignores_result(self):
+        camera = mock.Mock()
+        late_reports = []
+        def submit(request, *, preparation=False, session=None):
+            if preparation:
+                late_reports.append(CaptureResult(request, session=SimpleNamespace(folder="fixture")))
+            return True
+        camera.submit.side_effect = submit
+        camera.poll_progress.return_value = ()
+        camera.destination_error.return_value = ""
+        camera.poll.side_effect = lambda: late_reports.pop() if late_reports else None
+        def late_result(_):
+            capture = camera.submit.call_args.args[0]
+            late_reports.append(CaptureResult(capture, images=("late.nef",)))
+        _, writes, session, auto, _, log = self.run_photo_ui(
+            lambda click: [(1.8, click("play_stepped")), (2.65, click("photo_dry_run")), (2.8, late_result)],
+            until=3.6, camera=camera)
+        self.assertEqual(camera.submit.call_count, 2)
+        camera.cancel.assert_called_with(camera.submit.call_args.args[0])
+        self.assertEqual(sum(data.startswith(b"KEYMOVE ") for _, data in writes), 1)
+        self.assertIn("CAMERA_RESULT accepted=False", log)
+        self.assertIsNone(auto.stepped)
+        self.assertEqual(session.state, "active")
 
     def test_photo_rejection_requires_displacement_then_center_before_manual_rearm(self):
         dashboard_type = xbox_control.OperatorDashboard
@@ -451,7 +547,7 @@ class AutoUiTests(unittest.TestCase):
                 actual = [data.split()[0] for _,data in writes if data.split()[0] in (b"LEVEL",b"NORTH",b"KEYMOVE")]
                 self.assertEqual(actual, expected)
                 self.assertEqual(len(auto.frames), 2)
-                self.assertTrue(any(at>=manual_at and data==b"JOG 0 585 0\n" for at,data in writes))
+                self.assertTrue(any(at>=manual_at and data==b"JOG 0 665 0\n" for at,data in writes))
                 self.assertFalse(any(data==b"X\n" for _,data in writes))
 
     def test_deliberate_sticks_take_over_alignment_and_raw_autonomous_then_actions_still_work(self):
@@ -468,7 +564,7 @@ class AutoUiTests(unittest.TestCase):
                 self.assertEqual(result,0)
                 self.assertFalse(session.raw_mode)
                 self.assertTrue(any(2.1<=at<2.3 and data==b"STOP\n" for at,data in writes))
-                self.assertTrue(any(2.1<at<2.3 and data==b"JOG 0 585 0\n" for at,data in writes))
+                self.assertTrue(any(2.1<at<2.3 and data==b"JOG 0 665 0\n" for at,data in writes))
                 self.assertTrue(any(at>=3 and data==b"LEVEL\n" for at,data in writes))
                 self.assertTrue(any(at>=3.8 and data.startswith(b"KEYMOVE ") for at,data in writes))
                 self.assertEqual(len(auto.frames),2)
@@ -483,7 +579,7 @@ class AutoUiTests(unittest.TestCase):
                          (3.4,lambda port:setattr(port,"outcome","PASS")), (3.6,tap(10))]
                 result,writes,_,auto,_,_=self.run_ui(actions,until=4.4)
                 self.assertEqual(result,0)
-                self.assertTrue(any(2.8<at<3 and data==b"JOG 0 585 0\n" for at,data in writes))
+                self.assertTrue(any(2.8<at<3 and data==b"JOG 0 665 0\n" for at,data in writes))
                 self.assertTrue(any(at>=3.6 and data.startswith(b"KEYMOVE ") for at,data in writes))
                 self.assertEqual(len(auto.frames),2)
 

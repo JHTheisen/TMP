@@ -106,6 +106,12 @@ class OperatorDashboard:
         self.photo_segments = TextField("8", 1)
         self.photo_settle = TextField("1.0", 3)
         self.photo_post = TextField("0.5", 3)
+        self.photo_dry_run = False
+        self.photo_exposure = TextField("0.0", 3)
+        self.photo_folder = TextField()
+        self.photo_destination_status = "Checking destination…"
+        self.photo_destination_free = None
+        self.photo_folder_keys = set()
 
     def toggle_diagnostics(self, visible=None):
         self.show_diagnostics = not self.show_diagnostics if visible is None else bool(visible)
@@ -127,6 +133,9 @@ class OperatorDashboard:
             return ""
 
     def _paste(self, value):
+        if self.focused_field == "photo_folder":
+            self.photo_folder.replace_selection("".join(c for c in value if c.isprintable()))
+            return
         value = " ".join(value.split())
         if self.focused_field and self.focused_field.startswith("photo_"):
             getattr(self, self.focused_field).replace_selection(value)
@@ -150,7 +159,12 @@ class OperatorDashboard:
         return f"TRACK_RADEC {ra} {dec}"
 
     def photo_settings(self):
-        return PhotoSettings(int(self.photo_segments.value), float(self.photo_settle.value), float(self.photo_post.value))
+        if not self.photo_dry_run and not self.photo_folder.value.strip():
+            raise ValueError("Enter a photograph destination folder.")
+        return PhotoSettings(int(self.photo_segments.value), float(self.photo_settle.value), float(self.photo_post.value),
+                             dry_run=self.photo_dry_run,
+                             exposure_seconds=float(self.photo_exposure.value) if self.photo_dry_run else 0.0,
+                             destination=self.photo_folder.value.strip())
 
     def selected_target(self, now):
         if self.selected_name is None:
@@ -168,6 +182,7 @@ class OperatorDashboard:
     def handle_events(self, events, raw_mode=False):
         actions = []
         pygame = self.pygame
+        self.photo_folder_keys.clear()
         for event in events:
             if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE and self.show_targets:
                 self.show_targets = False
@@ -179,7 +194,7 @@ class OperatorDashboard:
                     self.focused_field = selected
                     field = getattr(self, selected)
                     rect = self.fields[selected]
-                    local_x = max(0, pos[0] - rect.x - 9)
+                    local_x = max(0, pos[0] - rect.x - 9) + getattr(field, "scroll", 0)
                     field.cursor = min(range(len(field.value) + 1),
                                        key=lambda index: abs(self.mono.size(field.value[:index])[0] - local_x))
                     field.anchor = None
@@ -211,14 +226,26 @@ class OperatorDashboard:
             if raw_mode or not self.focused_field:
                 continue
             field = getattr(self, self.focused_field)
+            folder = self.focused_field == "photo_folder"
             if event.type == pygame.TEXTINPUT:
-                field.replace_selection("".join(c for c in event.text if c.isprintable() and not c.isspace()))
+                field.replace_selection("".join(c for c in event.text if c.isprintable() and (folder or not c.isspace())))
             elif event.type == pygame.KEYDOWN:
+                if folder and event.key != pygame.K_F12:
+                    self.photo_folder_keys.add(id(event))
                 if event.key == pygame.K_TAB:
-                    names = ("photo_segments", "photo_settle", "photo_post") if self.focused_field.startswith("photo_") else ("ra", "dec")
+                    if self.focused_field.startswith("photo_"):
+                        names = ("photo_segments", "photo_settle", "photo_post")
+                        if self.photo_dry_run:
+                            names += ("photo_exposure",)
+                        names += ("photo_folder",)
+                    else:
+                        names = ("ra", "dec")
                     self.focused_field = names[(names.index(self.focused_field) + 1) % len(names)]
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                    actions.append("play_stepped" if self.focused_field.startswith("photo_") else "track")
+                    if folder:
+                        self.blur_editor()
+                    else:
+                        actions.append("play_stepped" if self.focused_field.startswith("photo_") else "track")
                 elif event.key == pygame.K_ESCAPE:
                     self.blur_editor()
                 elif event.mod & pygame.KMOD_CTRL and event.key == pygame.K_v:
@@ -359,13 +386,17 @@ class OperatorDashboard:
         self.pygame.draw.rect(surface, (38, 48, 61), rect, border_radius=5)
         self.pygame.draw.rect(surface, ACCENT if active else (71, 83, 99), rect, 2, border_radius=5)
         self._text(surface, self.small, label, (rect.x + 9, rect.y + 5), MUTED)
-        value = field.value or ("18:36:56.3" if name == "ra" else "+38:47:01")
+        value = field.value or {"ra": "18:36:56.3", "dec": "+38:47:01"}.get(name, "")
         color = TEXT if field.value else MUTED
-        self._text(surface, self.mono, value, (rect.x + 9, rect.y + 25), color)
+        old_clip = surface.get_clip()
+        surface.set_clip(old_clip.clip(rect.inflate(-16, 0)))
+        offset = self.mono.size(field.value[:field.cursor])[0]
+        field.scroll = max(0, offset - rect.width + 22) if active else 0
+        self._text(surface, self.mono, value, (rect.x + 9 - field.scroll, rect.y + 25), color)
         if active:
-            prefix = field.value[:field.cursor]
-            cursor_x = rect.x + 9 + self.mono.size(prefix)[0]
+            cursor_x = rect.x + 9 + offset - field.scroll
             self.pygame.draw.line(surface, TEXT, (cursor_x, rect.y + 24), (cursor_x, rect.bottom - 8), 2)
+        surface.set_clip(old_clip)
 
     def draw(self, screen, *, now, session, auto, joystick_name, serial_label, yaw, pitch,
              carriage, centered, raw_axes, input_notice, log_label, display_frozen,
@@ -436,15 +467,19 @@ class OperatorDashboard:
         celestial = pygame.Rect(margin, celestial_y, width - 2 * margin, 156)
         self._panel(screen, celestial)
         active = auto.action == "celestial"
-        feedback = session.celestial_fields.get("feedback", "")
-        degraded = session.celestial_fields.get("encoder") == "UNAVAILABLE"
-        celestial_label = "CELESTIAL TRACKING ACTIVE" if active else "CELESTIAL TARGET"
+        quality = auto.tracking_quality(now) if active else ""
+        labels = {"ACQUIRING": "CELESTIAL ACQUISITION", "STABLE": "TRACK STABLE", "SETTLING": "TRACK ACTIVE · SETTLING",
+                  "BRAKING": "TRACK DEGRADED · BRAKING", "RATE_LIMITED": "TRACK DEGRADED · RATE LIMITED",
+                  "NO_PROGRESS": "TRACK DEGRADED · NO PROGRESS", "FEEDBACK_LOST": "TRACK DEGRADED · ENCODER",
+                  "STOPPING": "TRACK STOPPING", "UNKNOWN": "TRACK ACTIVE · UNCONFIRMED"}
+        celestial_label = labels.get(quality, "TRACK ACTIVE · UNCONFIRMED") if active else "CELESTIAL TARGET"
         self._text(screen, self.font, celestial_label, (celestial.x + 14, celestial.y + 12),
-                   AMBER if degraded else (ACCENT if active else TEXT))
+                   GREEN if quality == "STABLE" else AMBER if active else TEXT)
         self._button(screen, "targets", "Choose target", pygame.Rect(celestial.right - 138, celestial.y + 8, 124, 30))
-        if active:
-            source = "AS5600 FEEDBACK UNAVAILABLE" if degraded else "AS5600 ENCODER FEEDBACK"
-            self._text(screen, self.small, source, (celestial.x + 310, celestial.y + 16), AMBER if degraded else GREEN)
+        if active and session.celestial_fields.get("feedback") == "AS5600":
+            available = session.celestial_fields.get("encoder") == "AVAILABLE" and quality != "FEEDBACK_LOST"
+            source = "AS5600 ENCODER FEEDBACK" if available else "AS5600 FEEDBACK UNAVAILABLE"
+            self._text(screen, self.small, source, (celestial.x + 340, celestial.y + 16), MUTED if available else AMBER)
         self._text(screen, self.small, auto.celestial_status or "No active celestial target", (celestial.x + 14, celestial.y + 42), MUTED)
         field_y = celestial.y + 68
         track_width = 140
@@ -464,7 +499,8 @@ class OperatorDashboard:
         controls_y = celestial.bottom + gap
         controls = pygame.Rect(margin, controls_y, width - 2 * margin, 102)
         self._panel(screen, controls)
-        self._text(screen, self.small, "OPERATOR CONTROLS", (controls.x + 14, controls.y + 10), MUTED)
+        self._text(screen, self.small, auto.photo_progress if auto.stepped is not None else "OPERATOR CONTROLS",
+                   (controls.x + 14, controls.y + 10), MUTED)
         self._button(screen, "photo_options", "Stepped photos...", pygame.Rect(controls.right - 164, controls.y + 3, 150, 27))
         labels = [("set_north", "SET NORTH"), ("set_level", "SET LEVEL"), ("level", "LEVEL"), ("north", "NORTH"), ("capture_a", "CAPTURE A"),
                   ("capture_b", "CAPTURE B"), ("return_a", "RETURN A"), ("play", "PLAY A→B")]
@@ -496,21 +532,63 @@ class OperatorDashboard:
         if self.show_targets:
             self._target_picker(screen, now, celestial_y)
         if self.show_photo:
-            panel = pygame.Rect(16, celestial_y, width - 32, 278)
+            panel = pygame.Rect(16, celestial_y, width - 32, 388)
             self._panel(screen, panel, PANEL_ALT)
             self.buttons = {name: rect for name, rect in self.buttons.items() if name in ("stop", "abort")}
             self.fields.clear()
             self._text(screen, self.font, "STEPPED KEYFRAMES / STILL PHOTOS", (panel.x + 14, panel.y + 14))
             self._button(screen, "photo_options", "Close", pygame.Rect(panel.right - 86, panel.y + 8, 72, 30))
-            field_w = (panel.width - 48) // 3
-            for index, (name, label) in enumerate((("photo_segments", "MOVEMENT SEGMENTS (1-64)"),
-                                                  ("photo_settle", "SETTLE DELAY (seconds)"),
-                                                  ("photo_post", "AFTER CAPTURE (seconds)"))):
+            checkbox = pygame.Rect(panel.x + 14, panel.y + 42, 18, 18)
+            self.buttons["photo_dry_run"] = pygame.Rect(checkbox.x, checkbox.y - 3, 92, 24)
+            pygame.draw.rect(screen, ACCENT if self.photo_dry_run else MUTED, checkbox, 2, border_radius=3)
+            if self.photo_dry_run:
+                pygame.draw.lines(screen, ACCENT, False,
+                                  ((checkbox.x + 4, checkbox.y + 9), (checkbox.x + 8, checkbox.y + 13),
+                                   (checkbox.x + 14, checkbox.y + 5)), 2)
+            self._text(screen, self.small, "Dry Run", (checkbox.right + 8, checkbox.y - 1))
+            mode_text = "Live motors, simulated exposures" if self.photo_dry_run else "Camera mode | Nikon Z6"
+            self._text(screen, self.small, mode_text, (checkbox.x + 116, checkbox.y - 1), MUTED)
+            photo_fields = [("photo_segments", "SEGMENTS (1-64)"), ("photo_settle", "SETTLE DELAY (seconds)"),
+                            ("photo_post", "AFTER EXPOSURE (seconds)")]
+            if self.photo_dry_run:
+                photo_fields.append(("photo_exposure", "SIMULATED EXP. (seconds)"))
+            field_w = (panel.width - 28 - 10 * (len(photo_fields) - 1)) // len(photo_fields)
+            for index, (name, label) in enumerate(photo_fields):
                 self._field(screen, name, label, getattr(self, name),
-                            pygame.Rect(panel.x + 14 + index * (field_w + 10), panel.y + 64, field_w, 66))
-            self._text(screen, self.small, "Stop, settle, capture without AF, verify image, then advance. digiCamControl must be open.", (panel.x + 14, panel.y + 151))
-            self._text(screen, self.small, auto.photo_timing or f"Requested motion: {auto.duration}s; firmware limits may extend it. Capture time is additional.", (panel.x + 14, panel.y + 174), MUTED)
-            self._text(screen, self.small, self.notice or auto.note, (panel.x + 14, panel.y + 199), MUTED)
+                            pygame.Rect(panel.x + 14 + index * (field_w + 10), panel.y + 68, field_w, 51))
+            self._field(screen, "photo_folder", "Photo Destination", self.photo_folder,
+                        pygame.Rect(panel.x + 14, panel.y + 126, panel.width - 231, 51))
+            self._button(screen, "photo_browse", "Browse…", pygame.Rect(panel.right - 207, panel.y + 137, 88, 31))
+            self._button(screen, "photo_open", "Open Folder", pygame.Rect(panel.right - 111, panel.y + 137, 97, 31))
+            free = self.photo_destination_free
+            disk = "Free space unknown" if free is None else f"{free / 1024**3:.1f} GiB free"
+            left = panel.x + 14
+            self._text(screen, self.small, f"{disk}  |  {self.photo_destination_status}", (left, panel.y + 183),
+                       GREEN if free is not None else AMBER)
+            phase = auto.phase if auto.stepped is not None else ""
+            move = "Moving" if phase.startswith("KEYMOVE") else "Stopped"
+            settle = {"AT_A_SETTLE": "Settling at A", "PHOTO_SETTLE": "Settling",
+                      "PHOTO_POST": "Post-exposure delay"}.get(phase, "Waiting")
+            status = auto.photo_camera_status if not self.photo_dry_run else {}
+            values = [f"Gimbal  {move}     Settling  {settle}     Camera  {status.get('ready', 'Waiting for preflight')}",
+                      f"Release delay  {status.get('delay', 'Unknown')}     Exposure  {status.get('exposure', 'Waiting')}",
+                      f"Download  {status.get('download', 'Waiting')}     Verification  {status.get('verify', 'Waiting')}"]
+            if self.photo_dry_run:
+                values = [f"Gimbal  {move}     Settling  {settle}     Exposure  {'Simulating' if phase == 'PHOTO_CAPTURE' else 'Simulated'}"]
+            for index, value in enumerate(values):
+                self._text(screen, self.small, value, (left, panel.y + 205 + 18 * index))
+            summary = auto.photo_timing or f"Requested motion {auto.duration}s"
+            self._text(screen, self.small, summary, (left, panel.y + 264), MUTED)
+            estimate = auto.photo_estimate or ("Total estimate available after the first photo" if not self.photo_dry_run else "")
+            self._text(screen, self.small, estimate, (left, panel.y + 283), MUTED)
+            message = self.notice or auto.note
+            for index, line in enumerate(textwrap.wrap(message, width=max(65, (panel.width - 28) // 8))[:2]):
+                self._text(screen, self.small, line, (left, panel.y + 302 + index * 17),
+                           AMBER if status.get("ready") == "Failed" else MUTED)
+            progress = auto.photo_progress
+            if progress and auto.stepped is None:
+                progress = "Last run | " + progress
+            self._text(screen, self.font, progress, (panel.x + 14, panel.bottom - 42))
             self._button(screen, "play_stepped", "START STEPPED", pygame.Rect(panel.right - 178, panel.bottom - 50, 164, 36), ACCENT)
 
         if self.show_diagnostics:

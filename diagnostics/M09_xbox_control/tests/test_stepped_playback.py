@@ -1,8 +1,9 @@
 """Photo sequencing uses only correlated, stopped firmware waypoints."""
 import unittest
+from types import SimpleNamespace
 
 from auto_control import AutoSession, Keyframe
-from stepped_playback import PhotoSettings, SteppedPlayback
+from stepped_playback import CameraPreflight, PhotoSettings, SteppedPlayback
 from keyframe_planner import MotionCapabilities, axis_feasible
 
 CAPS = ("keymove_planner=1 keymove_speed_hz=2000/2400/2000 "
@@ -10,7 +11,7 @@ CAPS = ("keymove_planner=1 keymove_speed_hz=2000/2400/2000 "
 
 
 class PhotoPlaybackTests(unittest.TestCase):
-    def start(self, settings=PhotoSettings()):
+    def start(self, settings=PhotoSettings(), *, prepare=True, current=(10, -20, 30)):
         auto = AutoSession()
         auto.frames = {"A": Keyframe(42, (10, -20, 30), "0", "0"),
                        "B": Keyframe(42, (91, -103, 71), "0", "0")}
@@ -19,17 +20,73 @@ class PhotoPlaybackTests(unittest.TestCase):
         self.assertEqual(auto.request("play_stepped", 0, True), b"STOP\n")
         auto.receive("M09 READY", .1)
         self.assertTrue(auto.frame(.2).startswith(b"SNAP "))
-        auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps=10 pitch_steps=-20 carriage_steps=30 {CAPS}", .3)
+        yaw, pitch, carriage = current
+        auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps={yaw} pitch_steps={pitch} carriage_steps={carriage} {CAPS}", .3)
+        if prepare and not settings.dry_run:
+            self.prepare(auto)
         return auto
 
-    def arrive(self, auto, now):
+    def prepare(self, auto, error=""):
+        self.assertEqual(auto.phase, "PHOTO_PREFLIGHT")
+        self.assertIsNone(auto.frame(.31))
+        request, = auto.take_camera_events()
+        self.assertIsInstance(request, CameraPreflight)
+        self.assertTrue(auto.camera_prepared(request, .32, object(), error))
+
+    def test_camera_preflight_rejection_never_sends_automatic_motion(self):
+        auto = self.start(prepare=False, current=(91, -103, 71))
+        self.prepare(auto, "Destination unavailable")
+        self.assertIn("Destination unavailable", auto.note)
+        self.assertEqual(auto.frame(.4), b"STOP\n")
+        self.assertIsNone(auto.stepped)
+
+    def test_readout_releases_motion_while_verification_blocks_next_shutter(self):
+        auto = self.start(PhotoSettings(2, 0, .2))
+        self.arrive(auto, .4)
+        auto.frame(.71)
+        first, = auto.take_camera_events()
+        auto.camera_update(SimpleNamespace(request=first, event="shutter_command_returned", detail="OK", at=.8), .8)
+        self.assertEqual(auto.phase, "PHOTO_CAPTURE")
+        auto.camera_update(SimpleNamespace(request=first, event="safe_to_move", detail="NEF seen", at=.9), .9)
+        self.assertIsNone(auto.frame(1.09))
+        self.arrive(auto, 1.11)
+        auto.frame(1.42)
+        self.assertEqual(auto.phase, "PHOTO_CAMERA_WAIT")
+        self.assertEqual(auto.take_camera_events(), [])
+        self.assertTrue(auto.camera_completed(first, 1.5))
+        self.assertIn("Estimated sequence", auto.photo_estimate)
+        auto.frame(1.51)
+        second, = auto.take_camera_events()
+        self.assertEqual(second.segment, 2)
+        auto.camera_update(SimpleNamespace(request=second, event="safe_to_move", detail="NEF seen", at=1.6), 1.6)
+        auto.frame(1.82)
+        self.assertEqual(auto.phase, "PHOTO_DRAIN")
+        self.assertTrue(auto.camera_completed(second, 2.0))
+        auto.frame(2.01)
+        self.assertEqual(auto.phase, "READY")
+        self.assertEqual(auto.photo_counts, (2, 2, 2))
+
+    def test_transfer_failure_stops_an_overlapping_move(self):
+        auto = self.start(PhotoSettings(2, 0, 0))
+        self.arrive(auto, .4)
+        auto.frame(.71)
+        first, = auto.take_camera_events()
+        auto.camera_update(SimpleNamespace(request=first, event="safe_to_move", detail="NEF seen", at=.8), .8)
+        self.assertTrue(auto.frame(.81).startswith(b"KEYMOVE "))
+        self.assertTrue(auto.camera_completed(first, .9, "Photo destination became unavailable"))
+        self.assertEqual(auto.frame(.91), b"STOP\n")
+        self.assertTrue(auto.consume_manual_rearm_required())
+        self.assertFalse(auto.camera_completed(first, .92))
+
+    def arrive(self, auto, now, elapsed_ms=1250):
         command = auto.frame(now)
         self.assertTrue(command.startswith(b"KEYMOVE "))
         fields = command.decode().split()
         ident, epoch, yaw, pitch, carriage = fields[1:6]
         auto.receive(f"KEYMOVE ACCEPTED id={ident}", now + .1)
         self.assertEqual(auto.take_camera_events(), [])
-        auto.receive(f"KEYMOVE RESULT id={ident} status=PASS epoch={epoch} yaw_steps={yaw} pitch_steps={pitch} carriage_steps={carriage}", now + .2)
+        auto.receive(f"KEYMOVE RESULT id={ident} status=PASS epoch={epoch} yaw_steps={yaw} pitch_steps={pitch} "
+                     f"carriage_steps={carriage} elapsed_ms={elapsed_ms}", now + .2)
         self.assertEqual(auto.phase, "PHOTO_READY_WAIT")
         self.assertIsNone(auto.frame(now + .21))
         self.assertEqual(auto.take_camera_events(), [])
@@ -60,6 +117,53 @@ class PhotoPlaybackTests(unittest.TestCase):
         self.assertIsNone(auto.frame(now))
         self.assertEqual(auto.phase, "READY")
         self.assertFalse(auto.busy)
+
+    def test_dry_run_uses_short_three_axis_moves_and_configured_exposure(self):
+        auto = self.start(PhotoSettings(8, .125, .25, dry_run=True, exposure_seconds=.5))
+        self.assertIn("effective 10.000s; with simulated photo delays 17.000s", auto.photo_timing)
+        now = .4
+        previous = auto.frames["A"].steps
+        for segment in range(1, 9):
+            self.assertEqual(auto.stepped.segment_ms, 1250)
+            waypoint = self.arrive(auto, now, elapsed_ms=1250 + segment)
+            self.assertTrue(all(a != b for a, b in zip(previous, waypoint)))
+            previous = waypoint
+            exposure_at = auto.settle_until
+            self.assertIsNone(auto.frame(exposure_at - .001))
+            self.assertEqual(auto.phase, "PHOTO_SETTLE")
+            self.assertIsNone(auto.frame(exposure_at))
+            self.assertEqual(auto.phase, "PHOTO_CAPTURE")
+            self.assertEqual(auto.take_camera_events(), [])
+            self.assertIsNone(auto.frame(exposure_at + .499))
+            self.assertEqual(auto.photo_progress, f"Dry Run: Simulated photo {segment - 1} of 8")
+            self.assertIsNone(auto.frame(exposure_at + .5))
+            self.assertEqual(auto.phase, "PHOTO_POST")
+            self.assertEqual(auto.photo_progress, f"Dry Run: Simulated photo {segment} of 8")
+            self.assertIsNone(auto.frame(exposure_at + .749))
+            now = exposure_at + .75
+        self.assertEqual(previous, auto.frames["B"].steps)
+        self.assertIsNone(auto.frame(now))
+        self.assertEqual(auto.phase, "READY")
+        self.assertIn("10.036s (8/8 completed moves timed)", auto.photo_actual)
+        self.assertIn("Simulated 8 of 8 photos", auto.note)
+
+    def test_dry_run_motion_rejection_clears_capture_and_requires_rearm(self):
+        auto = self.start(PhotoSettings(dry_run=True, exposure_seconds=.5))
+        auto.frame(.4)
+        auto.receive(f"KEYMOVE REJECTED id={auto.pending_id} reason=previous motor stop still pending", .5)
+        auto.receive("M09 READY", .6)
+        self.assertTrue(auto.consume_manual_rearm_required())
+        self.assertIsNone(auto.stepped)
+        self.assertIsNone(auto.frame(2))
+        self.assertEqual(auto.take_camera_events(), [])
+        self.assertEqual(auto.photo_progress, "Dry Run: Simulated photo 0 of 8")
+
+    def test_zero_dry_run_delays_release_next_move_on_ready(self):
+        auto = self.start(PhotoSettings(2, 0, 0, dry_run=True))
+        self.arrive(auto, .4)
+        self.assertTrue(auto.frame(auto.settle_until).startswith(b"KEYMOVE "))
+        self.assertEqual(auto.photo_progress, "Dry Run: Simulated photo 1 of 2")
+        self.assertEqual(auto.take_camera_events(), [])
 
     def test_stop_abort_and_takeover_discard_pending_photos(self):
         for phase in ("KEYMOVE_PREPARED", "KEYMOVE_ACTIVE", "PHOTO_READY_WAIT", "PHOTO_SETTLE", "PHOTO_CAPTURE", "PHOTO_POST"):
@@ -151,7 +255,8 @@ class PhotoPlaybackTests(unittest.TestCase):
         self.assertEqual(auto.take_camera_events(), [])
 
     def test_settings_limits_and_integer_endpoints(self):
-        for args in ((0,), (65,), (1.5,), (True,), (8, -1), (8, float("nan")), (8, 1, 61)):
+        for args in ((0,), (65,), (1.5,), (True,), (8, -1), (8, float("nan")), (8, 1, 61),
+                     (8, 0, 0, True, float("inf")), (8, 0, 0, True, -1)):
             with self.assertRaises(ValueError):
                 PhotoSettings(*args)
         auto = self.start()
@@ -188,6 +293,7 @@ class PhotoPlaybackTests(unittest.TestCase):
         auto.receive("M09 READY", .1)
         auto.frame(.2)
         auto.receive(f"KEYFRAME_SNAPSHOT id={auto.pending_id} epoch=42 yaw_steps=2992 pitch_steps=245 carriage_steps=4202 {CAPS}", .3)
+        self.prepare(auto)
         command = auto.frame(.4).decode().split()
         self.assertEqual(tuple(map(int, command[3:6])), (1927, 305, 3577))
         self.assertEqual(int(command[6]), 1468)

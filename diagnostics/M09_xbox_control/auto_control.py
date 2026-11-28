@@ -1,9 +1,10 @@
 ﻿"""Single-request manual/keyframe workflow; no pygame, serial or hardware access."""
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import math
 from celestial_control import CelestialTracker, parse_tracking_command, RESULT_MAX_AGE
 from celestial_targets import NamedTarget
-from stepped_playback import PhotoSettings, SteppedPlayback
+from stepped_playback import CameraPreflight, PhotoSettings, SteppedPlayback
 from keyframe_planner import MotionCapabilities
 
 
@@ -38,14 +39,26 @@ class AutoSession:
         self.celestial_ready = False
         self.celestial_status = ""
         self.celestial_feedback = ""
+        self.celestial_quality = "UNKNOWN"
+        self.celestial_quality_at = None
+        self.celestial_sample_sent_at = None
         self.celestial_source = ""
         self._manual_rearm_required = False
         self.manual_rearm_reason = ""
         self.photo_settings = PhotoSettings()
         self.stepped = None
         self.photo_timing = ""
+        self.photo_actual = ""
+        self.photo_progress = ""
         self.camera_events = []
         self.camera_pending = None
+        self.camera_session = None
+        self.camera_deadline = None
+        self.camera_released_at = None
+        self.photo_start_at = self.photo_first_move = None
+        self.photo_estimate = ""
+        self.photo_camera_status = {}
+        self.photo_counts = (0, 0, 0)
         self.camera_timeout = 120.0
         self.orientation_fields = {}
         self.orientation_received_at = None
@@ -101,6 +114,8 @@ class AutoSession:
         self.continuation = None
         self.celestial_ready = False
         self.celestial_feedback = ""
+        self.celestial_quality = "UNKNOWN"
+        self.celestial_quality_at = None
         self.last_rx = now
         self.deadline = now + 15.0
         self.note = "Preparing current sky position; waiting for stopped READY."
@@ -138,27 +153,34 @@ class AutoSession:
             self.celestial.reference.mount_target(horizontal)  # Existing horizon and pitch guards.
         except ValueError as error:
             raise ValueError(f"TRACK HERE cannot use the current pointing: {error}; manual remains available.") from error
-        self.celestial_status = (f"TRACK HERE captured Alt={horizontal.altitude_deg:.3f} "
-                                 f"Az={horizontal.azimuth_deg:.3f} deg | resolving RA/Dec")
+        self.celestial_status = "TRACK HERE | Waiting for stopped encoder sample"
         self.celestial_source = "TRACK HERE"
         if dry_run:
             self.note = "Celestial dry run: " + self.celestial_status + "; no motion or coordinate calculation."
             return None
-        try:
-            self.celestial.begin_here(horizontal, now)
-        except Exception as error:
-            self.celestial.cancel()
-            raise ValueError(f"TRACK HERE could not start: {error}; manual remains available.") from error
+        self.celestial.cancel()
         self._new_request("celestial", "CELESTIAL_PREPARING", now)
         self.action = "celestial"
         self.raw_command = None
         self.continuation = None
         self.celestial_ready = False
         self.celestial_feedback = ""
+        self.celestial_quality = "UNKNOWN"
+        self.celestial_quality_at = self.celestial_sample_sent_at = None
         self.last_rx = now
         self.deadline = now + 15.0
-        self.note = "Captured current pointing; resolving its sky target and waiting for stopped READY."
+        self.note = "Waiting for stopped READY before capturing current pointing."
         return self._command("STOP")
+
+    def tracking_quality(self, now):
+        if self.phase != "CELESTIAL_TRACK":
+            return "ACQUIRING"
+        if self.celestial_quality_at is None or now - self.celestial_quality_at >= 1.5:
+            return "UNKNOWN"
+        if (self.orientation_received_at is not None and self.orientation_received_at >= self.celestial_quality_at
+                and not self.pointing_ready(now)):
+            return "FEEDBACK_LOST"
+        return self.celestial_quality
 
     def celestial_display_lines(self):
         if not self.celestial_status:
@@ -168,6 +190,8 @@ class AutoSession:
             rows += [self.celestial.observer.describe(), self.celestial.reference.describe()]
         if self.celestial_feedback:
             rows.append(self.celestial_feedback)
+        if self.phase == "CELESTIAL_TRACK":
+            rows.append("Tracking quality " + self.celestial_quality)
         return rows + [self.note]
 
     def close(self):
@@ -188,9 +212,11 @@ class AutoSession:
         self.note = "Captures cleared: " + reason
 
     def cancel(self, now, reason="STOP sent; wait for READY."):
+        if self.stepped is not None and not self.stepped.settings.dry_run:
+            self.photo_camera_status["ready"] = "Canceled"
         self.stepped = None
         self.camera_events.clear()
-        self.camera_pending = None
+        self.camera_pending = self.camera_session = self.camera_deadline = None
         if self.celestial is not None:
             self.celestial.cancel()
         self.phase = "STOPPING"
@@ -265,7 +291,16 @@ class AutoSession:
         self.stepped = (SteppedPlayback(self.frames["A"], self.frames["B"], self.photo_settings, self.duration)
                         if action == "play_stepped" else None)
         if self.stepped is not None:
-            self.photo_timing = ""
+            self.photo_timing = self.photo_actual = ""
+            self.photo_start_at, self.photo_first_move = now, None
+            self.photo_estimate = ""
+            self.photo_counts = (0, 0, 0)
+            self.photo_camera_status = {"ready": "Waiting for preflight", "delay": "Unknown", "exposure": "Waiting",
+                                        "download": "Waiting", "verify": "Waiting"}
+            if self.stepped.settings.dry_run:
+                self.photo_progress = f"Dry Run: Simulated photo 0 of {self.stepped.settings.segments}"
+            else:
+                self._photo_counts()
         self.phase = "PREFLIGHT_STOP"
         self.pending_id = self.continuation = None
         self.last_rx = now
@@ -279,7 +314,7 @@ class AutoSession:
             note += "; photos canceled. Move sticks, then center for 0.5 s to rearm manual."
         self.stepped = None
         self.camera_events.clear()
-        self.camera_pending = None
+        self.camera_pending = self.camera_session = self.camera_deadline = None
         if self.action == "celestial" and self.celestial is not None:
             self.celestial.cancel()
         self.phase = "FINISH_WAIT"
@@ -351,6 +386,28 @@ class AutoSession:
                 self.pending_id = self.purpose = self.deadline = self.action = None
             return
         if self.action == "celestial" and fields.get("id") == str(self.pending_id):
+            if line.startswith("CELESTIAL_POINTING ") and self.phase == "CELESTIAL_POINTING_WAIT":
+                try:
+                    age = int(fields["age_ms"]) / 1000
+                    if not 0 <= age < .15 or self.celestial_sample_sent_at is None or now - self.celestial_sample_sent_at >= 1.5:
+                        raise ValueError("Stopped encoder sample is stale")
+                    # Firmware reports the oldest of the two measurements.
+                    # UTC is estimated from receipt minus firmware sample age.
+                    utc = datetime.now(timezone.utc) - timedelta(seconds=age)
+                    reference = self.celestial.reference
+                    horizontal = reference.horizontal_from_mount(float(fields["heading"]), float(fields["pitch"]), utc)
+                    reference.mount_target(horizontal)
+                    self.celestial.begin_here(horizontal, now)
+                except (KeyError, ValueError, RuntimeError) as error:
+                    self.cancel(now, f"TRACK HERE stopped pointing unavailable: {error}")
+                    self.continuation = self._command("STOP")
+                    return
+                self.celestial_status = (f"TRACK HERE | Alt={horizontal.altitude_deg:.3f} Az={horizontal.azimuth_deg:.3f} "
+                                         f"| sample UTC={utc.isoformat(timespec='milliseconds')}")
+                self.note = "Stopped encoder pointing captured; resolving its sky target."
+                self.phase = "CELESTIAL_PREPARING"
+                self.deadline = now + 15.0
+                return
             if line.startswith("CELESTIAL_ACCEPTED ") and self.phase == "CELESTIAL_GOTO_PENDING":
                 self.phase = "CELESTIAL_GOTO"
                 self.motion_started = now
@@ -372,6 +429,15 @@ class AutoSession:
                     self.note = "Tracking; move sticks to take over, Space/F12 STOP, B abort."
             if line.startswith("CELESTIAL_STATE "):
                 self.celestial_feedback = fields.get("feedback", "UNKNOWN") + " target/error yaw=" + fields.get("yaw_target", "?") + "/" + fields.get("yaw_error", "?") + " pitch=" + fields.get("pitch_target", "?") + "/" + fields.get("pitch_error", "?") + " deg"
+                self.celestial_quality_at = now
+                if fields.get("encoder") == "UNAVAILABLE":
+                    self.celestial_quality = "FEEDBACK_LOST"
+                elif fields.get("mode") == "STOPPING":
+                    self.celestial_quality = "STOPPING"
+                elif fields.get("mode") == "TRACK" and fields.get("encoder") == "AVAILABLE":
+                    self.celestial_quality = fields.get("quality", "UNKNOWN")
+                else:
+                    self.celestial_quality = "UNKNOWN"
                 return
             if line.startswith("CELESTIAL_RESULT "):
                 if fields.get("status") == "FAILED":
@@ -461,11 +527,19 @@ class AutoSession:
                     return
             if self.stepped is not None and not travel:
                 self._prepare_photo_move(now)
-                return
-            ident = self._new_request("return" if travel else "play", "KEYMOVE_PREPARED", now)
-            line = f"{'KEYRETURN' if travel else 'KEYMOVE'} {ident} {epoch} {target.steps[0]} {target.steps[1]} {target.steps[2]}"
-            self.continuation = self._command(line if travel else line + f" {self.play_duration * 1000}")
-            self.note = "Returning to A at travel speed." if travel else "Timed A to B; generated-step endpoints only."
+            else:
+                ident = self._new_request("return" if travel else "play", "KEYMOVE_PREPARED", now)
+                line = f"{'KEYRETURN' if travel else 'KEYMOVE'} {ident} {epoch} {target.steps[0]} {target.steps[1]} {target.steps[2]}"
+                self.continuation = self._command(line if travel else line + f" {self.play_duration * 1000}")
+                self.note = "Returning to A at travel speed." if travel else "Timed A to B; generated-step endpoints only."
+            if self.stepped is not None and not self.stepped.settings.dry_run and self.camera_session is None:
+                settings = self.stepped.settings
+                self.camera_pending = CameraPreflight(settings.destination, settings.segments, now)
+                self.camera_events.append(self.camera_pending)
+                self.phase = "PHOTO_PREFLIGHT"
+                self.camera_deadline = now + self.camera_timeout + 4.0
+                self.deadline = None
+                self.note = "Checking camera and photo destination before moving."
         elif matching and line.startswith(("SNAP REJECTED ", "KEYMOVE REJECTED ", "KEYRETURN REJECTED ")):
             self._finish(line)
             self.deadline = now + 4.0
@@ -488,6 +562,7 @@ class AutoSession:
                 if not valid:
                     self._finish("Photo waypoint confirmation invalid; no camera event.")
                 else:
+                    self.photo_actual = self.stepped.record_arrival(fields.get("elapsed_ms"))
                     self.phase = "PHOTO_READY_WAIT"
                     self.pending_id = self.continuation = None
             else:
@@ -504,6 +579,16 @@ class AutoSession:
             self.deadline = now + 4.0
 
     def frame(self, now):
+        if self.phase == "CELESTIAL_POINTING_WAIT" and now >= self.deadline:
+            self.cancel(now, "TRACK HERE timed out waiting for a stopped encoder sample. Update firmware if CELESTIAL_SAMPLE is unavailable.")
+            return self._command("STOP")
+        if self.stepped is not None and self.camera_deadline is not None and now >= self.camera_deadline:
+            self.camera_failed(now, "Camera operation timed out")
+            # A timeout means the stopped position is no longer trusted for this run.
+            self.invalidate(self.note)
+            self.phase = "FAULT"
+            self.deadline = self.continuation = None
+            return b"STOP\n"
         if self.busy and ((self.deadline is not None and now >= self.deadline) or
                           (self.last_rx is not None and now - self.last_rx > 3.0)):
             if self.action == "celestial" or self.stepped is not None:
@@ -513,27 +598,60 @@ class AutoSession:
             self.phase = "FAULT"
             self.deadline = None
             return b"STOP\n"
-        if self.stepped is not None and self.phase in ("PHOTO_SETTLE", "PHOTO_POST"):
-            if now < self.settle_until:
+        if self.stepped is not None:
+            settings = self.stepped.settings
+            if self.phase == "PHOTO_PREFLIGHT":
                 return None
-            if self.phase == "PHOTO_SETTLE":
+            if self.phase == "PHOTO_SETTLE" and now >= self.settle_until and self.camera_pending is not None:
+                self.phase = "PHOTO_CAMERA_WAIT"
+                self.deadline = None
+                self.note = "Waypoint settled; waiting for camera readiness."
+            if ((self.phase == "PHOTO_SETTLE" and now >= self.settle_until) or
+                    (self.phase == "PHOTO_CAMERA_WAIT" and self.camera_pending is None)):
                 self.camera_pending = self.stepped.trigger(now)
-                self.camera_events.append(self.camera_pending)
+                self.camera_released_at = None
                 self.phase = "PHOTO_CAPTURE"
-                self.settle_until = None
-                self.deadline = now + self.camera_timeout + 4.0
-                self.note = f"Capturing {self.stepped.index}/{self.stepped.settings.segments}; waiting for verified image, motors stopped."
-                return None
-            if self.stepped.complete:
-                self.stepped = None
-                self.phase = "READY"
-                self.pending_id = self.purpose = self.continuation = self.action = self.deadline = None
-                self.note = "Stepped playback complete at B; all photographs verified."
-                return None
-            self._prepare_photo_move(now)
+                if settings.dry_run:
+                    self.settle_until = now + settings.exposure_seconds
+                    self.deadline = self.settle_until + 4.0
+                    self.note = f"Simulating exposure {self.stepped.index}/{settings.segments}, motors stopped."
+                else:
+                    self.camera_events.append(self.camera_pending)
+                    self.settle_until = None
+                    self.camera_deadline = now + self.camera_timeout + 4.0
+                    self.deadline = None
+                    self.photo_camera_status.update(ready="Checking before shutter", exposure="Awaiting shutter",
+                                                    download="Waiting", verify="Waiting", delay="Unknown")
+                    self.note = f"Capturing {self.stepped.index}/{settings.segments}; waiting for safe readout, motors stopped."
+            if self.phase == "PHOTO_CAPTURE" and settings.dry_run and now >= self.settle_until:
+                self.camera_completed(self.camera_pending, now)
+            if (self.phase == "PHOTO_POST" and now >= self.settle_until) or self.phase == "PHOTO_DRAIN":
+                if self.stepped.complete:
+                    if self.camera_pending is not None:
+                        self.phase = "PHOTO_DRAIN"
+                        self.deadline = None
+                        self.note = "At B; waiting for the final photo and camera confirmation."
+                        return None
+                    self.stepped = None
+                    self.camera_session = None
+                    self.phase = "READY"
+                    self.pending_id = self.purpose = self.continuation = self.action = self.deadline = None
+                    if self.photo_start_at is not None:
+                        self.photo_estimate = f"Completed in {now - self.photo_start_at:.1f}s total"
+                    self.note = (f"Dry Run complete at B. Simulated {settings.segments} of {settings.segments} photos."
+                                 if settings.dry_run else "Stepped playback complete at B; all photographs verified.")
+                    return None
+                self._prepare_photo_move(now)
         if self.action == "celestial":
             try:
                 if self.phase == "CELESTIAL_PREPARING":
+                    if (self.celestial_source == "TRACK HERE" and self.celestial_ready and
+                            self.celestial_sample_sent_at is None):
+                        self.celestial_sample_sent_at = now
+                        self.phase = "CELESTIAL_POINTING_WAIT"
+                        self.deadline = now + 1.5
+                        self.note = "Waiting for a fresh stopped encoder sample."
+                        return self._command(f"CELESTIAL_SAMPLE {self.pending_id}")
                     result = self.celestial.result(now)
                     if result is None:
                         result = self.celestial.latest
@@ -566,6 +684,8 @@ class AutoSession:
             if self.phase == "KEYMOVE_PREPARED":
                 self.phase = "KEYMOVE_PENDING"
                 self.deadline = now + 4.0
+                if self.stepped is not None and self.purpose == "photo" and self.photo_first_move is None:
+                    self.photo_first_move = now
             return command
         return None
 
@@ -587,20 +707,91 @@ class AutoSession:
         events, self.camera_events = self.camera_events, []
         return events
 
-    def camera_completed(self, event, now, error=""):
-        """Ignore stale/duplicate completions after STOP, reset, takeover or a new run."""
-        if self.phase != "PHOTO_CAPTURE" or self.stepped is None or self.camera_pending is not event:
+    def camera_prepared(self, event, now, session=None, error=""):
+        if self.phase != "PHOTO_PREFLIGHT" or self.camera_pending is not event:
             return False
-        self.camera_pending = None
         if error:
-            self._finish("Camera failed: " + error)
-            self.deadline = now + 4.0
-            self.continuation = self._command("STOP")
+            self.camera_failed(now, error)
         else:
-            self.phase = "PHOTO_POST"
-            self.settle_until = now + self.stepped.settings.post_seconds
-            self.deadline = self.settle_until + 4.0
-            self.note = f"Photo {event.segment}/{event.segments} verified; post-capture delay, motors stopped."
+            self.camera_pending = self.camera_deadline = None
+            self.camera_session = session
+            self.phase = "KEYMOVE_PREPARED"
+            self.photo_camera_status["ready"] = "Nikon Z6 ready"
+            self.note = "Camera and destination ready. Starting stepped motion."
+        return True
+
+    def camera_failed(self, now, error):
+        self.photo_camera_status["ready"] = "Failed"
+        self._finish("Camera failed: " + error)
+        self.deadline = now + 4.0
+        self.continuation = self._command("STOP")
+
+    def _photo_counts(self, *, captured=0, downloaded=0, verified=0):
+        self.photo_counts = tuple(max(before, after) for before, after in
+                                  zip(self.photo_counts, (captured, downloaded, verified)))
+        a, b, c = self.photo_counts
+        pending = self.stepped.settings.segments - c
+        self.photo_progress = f"Captured {a}   Downloaded {b}   Verified {c}   Pending {pending}"
+
+    def camera_update(self, progress, now):
+        if self.stepped is None or self.camera_pending is not progress.request:
+            return
+        event, detail = progress.event, progress.detail
+        status = self.photo_camera_status
+        if event in ("starting_dcc", "checking_camera"):
+            status["ready"] = detail
+        elif event == "shutter_delay":
+            status["delay"] = detail
+        elif event == "exposure_setting":
+            status["exposure"] = f"{detail} configured"
+        elif event == "shutter_command_issued":
+            status.update(exposure=f"{status['exposure']} / awaiting readout", ready="Busy")
+        elif event == "download_started":
+            status["download"] = "Transferring (DCC log)"
+        elif event == "download_completed":
+            status["download"] = "Transferred (DCC log)"
+        elif event == "verification_started":
+            status["verify"] = "Checking NEF"
+        elif event == "image_verified":
+            status["verify"] = "Verified"
+            self._photo_counts(captured=progress.request.segment, downloaded=progress.request.segment,
+                               verified=progress.request.segment)
+        elif event == "safe_to_move":
+            self._photo_counts(captured=progress.request.segment, downloaded=progress.request.segment)
+            status.update(exposure="Readout complete", download="Downloaded")
+            self._release_photo_motion(progress.request, min(now, progress.at))
+
+    def _release_photo_motion(self, event, now):
+        if self.phase != "PHOTO_CAPTURE":
+            return
+        self.camera_released_at = now
+        self.phase = "PHOTO_POST"
+        self.settle_until = now + self.stepped.settings.post_seconds
+        self.deadline = self.settle_until + 4.0
+        self.note = f"Photo {event.segment}/{event.segments} readout complete; post-exposure delay."
+
+    def camera_completed(self, event, now, error=""):
+        """Ignore stale or duplicate results and keep the shutter single flight."""
+        if self.stepped is None or self.camera_pending is not event:
+            return False
+        self.camera_pending = self.camera_deadline = None
+        if error:
+            self.camera_failed(now, error)
+            return True
+        self._release_photo_motion(event, now)
+        if self.stepped.settings.dry_run:
+            self.photo_progress = f"Dry Run: Simulated photo {event.segment} of {event.segments}"
+            self.note = "Simulated exposure complete. Post-capture delay, motors stopped."
+        else:
+            self._photo_counts(captured=event.segment, downloaded=event.segment, verified=event.segment)
+            self.photo_camera_status.update(ready="Nikon Z6 ready", exposure="Readout complete",
+                                            download="Downloaded", verify="Verified")
+            self.stepped.camera_times.append((max(0, self.camera_released_at - event.requested_at),
+                                              max(0, now - event.requested_at)))
+            estimate = self.stepped.estimated_seconds()
+            if estimate is not None and self.photo_first_move is not None:
+                setup = self.photo_first_move - self.photo_start_at
+                self.photo_estimate = f"Estimated sequence {estimate + setup:.1f}s including setup and camera waits"
         return True
 
     def _describe_celestial(self, result):
@@ -621,5 +812,6 @@ class AutoSession:
                 "LS click (8): return A | RS click (9): 1/2 deg | D-pad: up/down pitch, right/left yaw",
                 "A (0): LEVEL pitch | Y (3): NORTH yaw (magnetic)",
                 "Space/F12: STOP | B / keyboard X: abort; hold B 2s to exit | Move sticks to take over automatic motion",
-                f"Generated steps (startup-relative, unhomed): {captures}", self.note] + (
-                    [self.photo_timing] if self.photo_timing else []) + self.celestial_display_lines()
+                f"Generated steps (startup-relative, unhomed): {captures}", self.note] + [
+                    line for line in (self.photo_timing, self.photo_actual, self.photo_progress) if line
+                ] + self.celestial_display_lines()
