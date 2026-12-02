@@ -145,25 +145,31 @@ In **Stepped photos**, enter or browse to a **Photo Destination**. The panel
 shows free space and runs a write probe. **Open Folder** opens that location in
 Explorer. The selection is remembered in `photo_destination.json` under the
 host log directory. Each run creates a timestamped folder with `IMG_0001.NEF`,
-`IMG_0002.NEF`, and subsequent photos. Each photo has a corresponding diagnostics
+`IMG_0002.NEF`, and subsequent photos. The first filename gains a run suffix
+if needed to distinguish it from digiCamControl's previous last-capture entry.
+Each photo has a corresponding diagnostics
 directory. `session.json` links to the host log, which has timestamped motion,
 settling, and camera events. A lost destination stops the run.
 
 **START STEPPED** checks the destination, digiCamControl's remote command
-interface, and the selected Z6 before even returning to A. The dashboard
-starts digiCamControl if needed. If an already-open instance reports `-` as its
+interface, and the selected Z6 before returning to A. It matches the Nikon's
+Windows USB serial to a unique digiCamControl entry and selects and reads back
+that entry when needed. Unrelated entries such as a WIA card reader are allowed.
+The dashboard starts digiCamControl if needed. Enable **Use named pipe** under
+**Settings > Remote control**. If an already-open instance reports `-` as its
 last capture, wait for its capture to finish or close it and let the dashboard
 start it. `-` can also mean that the application has just started.
 
 At every confirmed waypoint the gimbal waits the **SETTLE DELAY**, then triggers
-without autofocus. With the expected fresh NEF and a matching DCC USB-transfer
-trace, the **AFTER EXPOSURE** timer starts while file processing and verification
-can continue. If those observations are unavailable, the timer starts after full
-NEF verification. A new exposure waits for verification and a matching last-capture
-response from digiCamControl. The Z6's physical exposure start, end, and sensor
-readout timestamps are unavailable through this interface. Reported release
-delay and shutter speed are camera settings. The total timing estimate uses
-observed camera waits and overlaps after the first photo.
+without autofocus once the previous shot is verified. The **AFTER EXPOSURE**
+timer can start after a completed USB transfer and the appearance of the expected
+fresh NEF, while disk saving and verification continue. Without that evidence,
+the timer starts after full NEF verification. A new exposure waits for verification
+and a matching last-capture response from digiCamControl. The host log includes
+movement, settling, camera readiness waits, remote command time, USB transfer
+time when logged by digiCamControl, file verification, post-shot delay and total
+cycle time. It reports configured shutter speed and the exposure recorded in each
+verified NEF's EXIF. Physical shutter and readout timestamps are unavailable.
 
 The Nikon driver handles PTP capture-complete events internally. The stock
 remote utility does not expose those events with a shot ID. Nikon publishes an
@@ -180,10 +186,14 @@ already-running instance keeps its existing temp location for its process
 lifetime. The destination for the final NEFs is set for each capture.
 
 STOP, Xbox B, stick takeover, and serial faults interrupt the sequence. An
-issued shutter request may still finish. Camera failures stop playback without
-retry and require the manual rearm gesture. Optional host arguments are
+issued shutter request may still finish. After cancellation, manual movement
+waits for the outstanding shutter request to drain or time out. If completion
+is unconfirmed, check that the Nikon shutter is idle before moving the sticks
+and then centering for 0.5 seconds to rearm. Camera failures stop playback
+without retry and leave the original error visible. Optional host arguments are
 `--camera-exe <CameraControlRemoteCmd.exe>`, `--camera-output <directory>`, and
-`--camera-timeout <seconds>` (120 by default, range 5–600 per camera operation).
+`--camera-timeout <seconds>` (120 by default, range 5–600 per shot). Preflight
+uses the lower of this setting and 30 seconds.
 
 See the [original integration and physical checks](audit/NIKON_SHUTTER_INTEGRATION.md),
 [digiCamControl remote command documentation](https://digicamcontrol.com/learn/userguide/singlecmd),

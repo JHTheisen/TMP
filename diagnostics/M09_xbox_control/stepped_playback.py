@@ -4,6 +4,9 @@ import math
 from keyframe_planner import segment_duration
 
 
+PHOTO_PREFLIGHT_TIMEOUT = 30.0
+
+
 @dataclass(frozen=True)
 class PhotoSettings:
     segments: int = 8
@@ -28,6 +31,10 @@ class CameraTrigger:
     epoch: int
     steps: tuple
     requested_at: float
+    move_started_at: float = 0.0
+    movement_seconds: float = 0.0
+    settling_seconds: float = 0.0
+    camera_wait_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -130,10 +137,10 @@ class SteppedPlayback:
             return a + (amount if delta >= 0 else -amount)
         return tuple(interpolate(a, b) for a, b in zip(self.start.steps, self.end.steps))
 
-    def trigger(self, now):
+    def trigger(self, now, **timing):
         self.index += 1
         return CameraTrigger(self.index, self.settings.segments, self.start.epoch,
-                             self.last_target, now)
+                             self.last_target, now, **timing)
 
     @property
     def complete(self):

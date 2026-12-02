@@ -255,6 +255,7 @@ class WorkerTests(unittest.TestCase):
     def test_stop_cancels_pending_camera_immediately(self):
         camera = mock.Mock()
         camera.poll.return_value = None
+        camera.poll_progress.return_value = ()
         camera.submit.return_value = True
         self.photo_ready(camera)
         event = self.worker.camera_event
@@ -264,6 +265,10 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(self.auto.camera_pending)
         self.worker.synchronize()
         self.assertIn(b"STOP\n", self.port.writes)
+        self.assertTrue(self.worker.camera_motion_held)
+        self.worker.send(b"JOG 100 0 0\n")
+        self.worker.synchronize()
+        self.assertNotIn(b"JOG 100 0 0\n", self.port.writes)
 
     def test_independent_neutral_takeover_and_b_abort_during_gui_pause(self):
         self.tracking()

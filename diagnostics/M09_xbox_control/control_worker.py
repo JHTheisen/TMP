@@ -24,6 +24,9 @@ class ControlWorker:
         self.camera_factory = camera_factory
         self.camera_event = None
         self.camera_session = None
+        self.camera_motion_request = None
+        self.camera_motion_until = None
+        self.camera_shutter_issued = False
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.condition = threading.Condition(self.lock)
@@ -39,7 +42,7 @@ class ControlWorker:
         self.last_ui = clock()
         self.native_takeover = False
         self.native_abort = False
-        self.photo_status = ("", "", "", "")
+        self.photo_status = ("", "", "", "", "", "")
         self.thread = threading.Thread(target=self._run, name="gimbal-control", daemon=True)
         self.thread.start()
 
@@ -118,6 +121,12 @@ class ControlWorker:
         plan = self.auto.stepped or plan
         self.log.event("PHOTO_PHASE", f"session={folder} waypoint_index={plan.index} {phase}->{self.auto.phase} {self.auto.note}")
 
+    @property
+    def camera_motion_held(self):
+        # After cancellation keep manual motion gated while the outstanding
+        # shutter job is draining. The automatic path uses its readout gate.
+        return self.camera_motion_request is not None and self.auto.stepped is None
+
     def _write(self, data, raw=False, raw_text=""):
         if raw:
             self.log.event("RAW_TX_ATTEMPT", repr(data))
@@ -185,6 +194,10 @@ class ControlWorker:
     def _service(self):
         now = self.clock()
         self._receive(now)
+        if self.camera_motion_held and now >= self.camera_motion_until:
+            self.camera_motion_request = None
+            self.auto.require_photo_rearm("Camera did not confirm completion. Check that the Nikon shutter is idle")
+            self.log.event("CAMERA_MOTION_HOLD", self.auto.photo_error)
         # Independent Xbox polling matters particularly inside Windows modal SDL
         # window operations. Neutral/focus loss never cancels an automatic mode.
         if self.safety_input is not None:
@@ -206,6 +219,8 @@ class ControlWorker:
                 self.native_abort = False
         while self.commands:
             queued, data, raw, raw_text = self.commands.popleft()
+            if self.camera_motion_held and data.strip() not in (b"STOP", b"X", b"STATUS"):
+                continue
             if self.clock() - queued >= self.COMMAND_MAX_AGE and data.strip() not in (b"STOP", b"X", b"STATUS"):
                 self.commands.clear()
                 self.auto.cancel(now, "Queued command expired; center sticks and rearm.")
@@ -248,15 +263,23 @@ class ControlWorker:
                     submitted = self.camera is not None and self.camera.submit(event, **options)
                 except Exception as failure:
                     submitted, error = False, f"Camera submission failed: {failure}"
+                self.log.event("CAMERA_SUBMIT", f"preflight={preparation} submitted={submitted}")
                 if not submitted:
                     self.auto.camera_failed(now, error)
                     self._drop_queued_motion()
                 else:
                     self.camera_event = event
+                    if not preparation:
+                        self.camera_motion_request = event
+                        self.camera_motion_until = self.auto.camera_deadline
+                        self.camera_shutter_issued = False
             self._photo_transition(phase, photo)
-        photo_status = self.auto.photo_timing, self.auto.photo_actual, self.auto.photo_progress, self.auto.photo_estimate
+        outcome = " ".join(filter(None, (self.auto.photo_outcome, self.auto.photo_error)))
+        photo_status = (self.auto.photo_timing, self.auto.photo_actual, self.auto.photo_progress,
+                        self.auto.photo_estimate, self.auto.photo_cycle, outcome)
         if photo_status != self.photo_status:
-            for tag, old, new in zip(("PHOTO_TIMING", "PHOTO_ACTUAL", "PHOTO_PROGRESS", "PHOTO_ESTIMATE"), self.photo_status, photo_status):
+            tags = ("PHOTO_TIMING", "PHOTO_ACTUAL", "PHOTO_PROGRESS", "PHOTO_ESTIMATE", "PHOTO_CYCLE", "PHOTO_OUTCOME")
+            for tag, old, new in zip(tags, self.photo_status, photo_status):
                 if new and new != old:
                     self.log.event(tag, new)
             self.photo_status = photo_status
@@ -283,11 +306,17 @@ class ControlWorker:
                 if self.camera_event is not None:
                     self.camera.cancel(self.camera_event)
                 self._drop_queued_motion()
-        if self.camera_session is not None or isinstance(self.camera_event, CameraPreflight):
+        # Poll the result first so its preceding progress is already queued.
+        result = self.camera.poll()
+        if self.camera_event is not None or result is not None or self.camera_motion_request is not None:
             for progress in self.camera.poll_progress():
                 self.log.event("CAMERA_EVENT", f"{progress.event} at={progress.timestamp} shot={getattr(progress.request, 'segment', '-')} session={getattr(self.camera_session, 'folder', '')} {progress.detail}")
+                if progress.request is self.camera_motion_request:
+                    if progress.event == "safe_to_move":
+                        self.camera_motion_request = None
+                    elif progress.event == "shutter_command_issued":
+                        self.camera_shutter_issued = True
                 self.auto.camera_update(progress, now)
-        result = self.camera.poll()
         if result is None:
             return
         error = result.error
@@ -301,7 +330,12 @@ class ControlWorker:
             error = error or ("No verified image returned" if not result.images else "")
             accepted = self.auto.camera_completed(result.request, now, error)
         tag = "CAMERA_PREFLIGHT_RESULT" if isinstance(result.request, CameraPreflight) else "CAMERA_RESULT"
-        self.log.event(tag, f"accepted={accepted} error={error!r} report={result.report_path} images={result.images}")
+        outcome = "failed" if error else "succeeded"
+        self.log.event(tag, f"accepted={accepted} outcome={outcome} error={error!r} report={result.report_path} images={result.images}")
+        if result.request is self.camera_motion_request:
+            self.camera_motion_request = None
+            if not accepted and error and self.camera_shutter_issued:
+                self.auto.require_photo_rearm("Shutter completion unconfirmed. Check that the Nikon shutter is idle")
         if result.request is self.camera_event:
             self.camera_event = None
         if accepted and error:

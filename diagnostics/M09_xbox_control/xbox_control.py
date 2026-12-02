@@ -469,7 +469,7 @@ def main(argv=None):
                     centered_since = None
                     takeover = False
                     log.event("MANUAL_REARM", auto.manual_rearm_reason + "; waiting for a fresh stick displacement")
-                session.auto_mode = auto.busy or encoder_setup.pending
+                session.auto_mode = auto.busy or encoder_setup.pending or worker.camera_motion_held
                 takeover_requested = any(abs(value) > args.deadband for value in sticks)
                 centered = not takeover_requested and all(abs(value) <= deadband
                                                           for value, deadband in zip(sticks, manual_deadbands))
@@ -553,7 +553,8 @@ def main(argv=None):
                     dashboard.photo_dry_run = not dashboard.photo_dry_run
                     dashboard.notice = ""
                     log.event("PHOTO_MODE", "Dry Run selected" if dashboard.photo_dry_run else "Camera mode selected")
-                suppress_submit = safety_stop or photo_mode_changed or toggling_raw or b_abort or encoder_setup.pending
+                suppress_submit = (safety_stop or photo_mode_changed or toggling_raw or b_abort or
+                                   encoder_setup.pending or worker.camera_motion_held)
                 if safety_stop or cancel_photo:
                     takeover = False
                     centered_since = last_jog = None
@@ -790,7 +791,9 @@ def main(argv=None):
                     auto.cancel(now, "Joystick takeover: braking, then manual JOG.")
                     takeover = True
                     last_jog = None
-                session.auto_mode = auto.busy or encoder_setup.pending
+                session.auto_mode = auto.busy or encoder_setup.pending or worker.camera_motion_held
+                if worker.camera_motion_held:
+                    session.readiness_note = "Motion paused while the issued shutter request finishes."
                 if encoder_setup.pending:
                     centered_since = last_jog = None
                     session.readiness_note = "Applying encoder ratios; waiting for stopped READY and confirmation."

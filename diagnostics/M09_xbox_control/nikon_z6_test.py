@@ -42,6 +42,7 @@ import time
 import uuid
 
 DEFAULT_DCC_LOG = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "digiCamControl/Log/app.log"
+DCC_ERROR = re.compile(r"^\s*(?:unusual error|error|exception|unknow[n]?|timeout)\b", re.I | re.M)
 
 
 def transfer_evidence(started_wall, ended_wall):
@@ -107,13 +108,18 @@ def find_executable(backend, explicit=None):
 
 
 def remote(exe, command, records, timeout=30):
-    result = run([str(exe), "/c", command, "/clean"], timeout)
+    args = [str(exe), "/c", command, "/clean"]
+    try:
+        result = run(args, timeout)
+    except subprocess.TimeoutExpired as error:
+        records.append({"command": args, "timeout_seconds": error.timeout})
+        raise
     records.append(result)
-    text = result["stdout"] + result["stderr"]
-    if result["returncode"] or re.search(r"\b(error|exception|unknown|unknow|timeout)\b", text, re.I):
-        raise RuntimeError("DCC remote command failed: " + text.strip())
     response = "\n".join(line.strip() for line in result["stdout"].splitlines()
                          if line.strip() and not line.lower().startswith("digicamcontrol remote"))
+    if result["returncode"] or DCC_ERROR.search(response) or result["stderr"].strip():
+        raise RuntimeError(f"digiCamControl '{command}' failed: " + (response or result["stderr"].strip()
+                           or f"exit code {result['returncode']}"))
     # DCC 2.1.7 /clean still JSON-quotes scalar strings (e.g. get camera).
     if response.startswith('"'):
         decoded = json.loads(response)
@@ -215,7 +221,7 @@ def image_evidence(path, started_wall, ended_wall, transfer=None):
 class DccCaptureLog:
     """Read only appended lines. DCC messages are diagnostics, without a shot ID."""
     markers = {
-        "CONST_Event_ObjectAddedInSdram": "camera_object_available",
+        "CONST_Event_ObjectAddedInSdramC101": "camera_object_available",
         "Photo transfer begin": "download_started",
         "Transfer time :": "download_completed",
         "Photo transfer done.": "dcc_save_completed",
@@ -295,6 +301,10 @@ def capture_once(command, folder, timeout, report, *, canceled=None, expected=No
                         transfer_events.append(event)
                         transfer_lines.append(line)
                         progress(event, line)
+                        if event == "download_completed":
+                            duration = re.search(r"Transfer time :\s*(\d*[.,]?\d+)", line)
+                            if duration:
+                                report["dcc_usb_transfer_seconds"] = float(duration[1].replace(",", "."))
                 if proc.poll() is not None and return_seen is None:
                     return_seen = now
                     report["command_return_ms"] = round((now - start) * 1000, 3)
@@ -304,8 +314,8 @@ def capture_once(command, folder, timeout, report, *, canceled=None, expected=No
                     if expected is not None:
                         output = "\n".join((folder / name).read_text(encoding="utf-8", errors="replace")
                                            for name in ("stdout.txt", "stderr.txt"))
-                        if proc.returncode or re.search(r"\b(error|exception|unknow[n]?|timeout)\b", output, re.I):
-                            report["remote_command_error"] = output.strip()
+                        if proc.returncode or DCC_ERROR.search(output):
+                            report["remote_command_error"] = output.strip() or f"exit code {proc.returncode}"
                             break
                 if expected is None:
                     paths = folder.rglob("*")
@@ -321,6 +331,7 @@ def capture_once(command, folder, timeout, report, *, canceled=None, expected=No
                         stat = path.stat()
                         signature = (stat.st_size, stat.st_mtime_ns)
                         if (progress and expected is not None and return_seen is not None and not safe_seen
+                                and (canceled is None or not canceled.is_set())
                                 and transfer_events in (expected_transfer, expected_transfer + ["dcc_save_completed"])):
                             with path.open("rb") as image:
                                 if image.read(4) in (b"II*\x00", b"MM\x00*"):
@@ -363,13 +374,14 @@ def capture_once(command, folder, timeout, report, *, canceled=None, expected=No
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait()
+                proc.wait(timeout=2)
                 report["utility_terminated_at_timeout"] = True
                 # Killing the utility cannot retract a command already sent to the camera/GUI.
             report["images"] = list(verified.values())
             report["capture_finished_local"] = datetime.now().isoformat()
             report["file_verification_errors"] = {k: v for k, v in errors.items()
                                                    if Path(k) not in verified}
+            report["camera_object_observed"] = "camera_object_available" in transfer_events
     report["physical_shutter_latency_ms"] = None
     report["timing_note"] = "Host timings include scheduling, exposure/processing/transfer; not shutter lag."
     report["status"] = "CAPTURE_VERIFIED" if verified else "CAPTURE_UNVERIFIED"

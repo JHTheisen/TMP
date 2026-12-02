@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import math
 from celestial_control import CelestialTracker, parse_tracking_command, RESULT_MAX_AGE
 from celestial_targets import NamedTarget
-from stepped_playback import CameraPreflight, PhotoSettings, SteppedPlayback
+from stepped_playback import CameraPreflight, PHOTO_PREFLIGHT_TIMEOUT, PhotoSettings, SteppedPlayback
 from keyframe_planner import MotionCapabilities
 
 
@@ -57,6 +57,10 @@ class AutoSession:
         self.camera_released_at = None
         self.photo_start_at = self.photo_first_move = None
         self.photo_estimate = ""
+        self.photo_error = self.photo_outcome = self.photo_cycle = ""
+        self.photo_move_at = self.photo_settle_at = self.photo_settled_at = 0.0
+        self.photo_move_seconds = 0.0
+        self.photo_post_ended_at = self.photo_post_result = None
         self.photo_camera_status = {}
         self.photo_counts = (0, 0, 0)
         self.camera_timeout = 120.0
@@ -212,8 +216,11 @@ class AutoSession:
         self.note = "Captures cleared: " + reason
 
     def cancel(self, now, reason="STOP sent; wait for READY."):
-        if self.stepped is not None and not self.stepped.settings.dry_run:
-            self.photo_camera_status["ready"] = "Canceled"
+        if self.stepped is not None:
+            if not self.photo_error:
+                self.photo_outcome = "Canceled"
+            if not self.stepped.settings.dry_run:
+                self.photo_camera_status["ready"] = "Canceled"
         self.stepped = None
         self.camera_events.clear()
         self.camera_pending = self.camera_session = self.camera_deadline = None
@@ -292,6 +299,7 @@ class AutoSession:
                         if action == "play_stepped" else None)
         if self.stepped is not None:
             self.photo_timing = self.photo_actual = ""
+            self.photo_error = self.photo_outcome = self.photo_cycle = ""
             self.photo_start_at, self.photo_first_move = now, None
             self.photo_estimate = ""
             self.photo_counts = (0, 0, 0)
@@ -311,6 +319,7 @@ class AutoSession:
     def _finish(self, note):
         if self.stepped is not None:
             self._require_manual_rearm()
+            self.photo_outcome, self.photo_error = "Failed", note
             note += "; photos canceled. Move sticks, then center for 0.5 s to rearm manual."
         self.stepped = None
         self.camera_events.clear()
@@ -375,10 +384,12 @@ class AutoSession:
                 # RESULT PASS proves all motors stopped at the requested steps;
                 # READY confirms the firmware released the completed operation.
                 self.phase = "PHOTO_SETTLE"
+                self.photo_settle_at = now
+                self.photo_settled_at = None
                 self.settle_until = now + self.stepped.settings.settle_seconds
                 self.deadline = self.settle_until + 4.0
                 self.note = "Photo waypoint stopped; settling before exposure."
-            elif self.phase in ("STOPPING", "FINISH_WAIT"):
+            elif self.phase in ("STOPPING", "FINISH_WAIT") and self.continuation is None:
                 self.phase = "READY"
                 self.deadline = None
             elif self.action == "raw" and self.phase == "MOVE_ACTIVE":
@@ -537,7 +548,7 @@ class AutoSession:
                 self.camera_pending = CameraPreflight(settings.destination, settings.segments, now)
                 self.camera_events.append(self.camera_pending)
                 self.phase = "PHOTO_PREFLIGHT"
-                self.camera_deadline = now + self.camera_timeout + 4.0
+                self.camera_deadline = now + min(PHOTO_PREFLIGHT_TIMEOUT, self.camera_timeout) + 4.0
                 self.deadline = None
                 self.note = "Checking camera and photo destination before moving."
         elif matching and line.startswith(("SNAP REJECTED ", "KEYMOVE REJECTED ", "KEYRETURN REJECTED ")):
@@ -563,6 +574,12 @@ class AutoSession:
                     self._finish("Photo waypoint confirmation invalid; no camera event.")
                 else:
                     self.photo_actual = self.stepped.record_arrival(fields.get("elapsed_ms"))
+                    try:
+                        self.photo_move_seconds = int(fields["elapsed_ms"]) / 1000
+                        if self.photo_move_seconds < 0:
+                            raise ValueError
+                    except (KeyError, ValueError):
+                        self.photo_move_seconds = now - self.photo_move_at
                     self.phase = "PHOTO_READY_WAIT"
                     self.pending_id = self.continuation = None
             else:
@@ -583,16 +600,20 @@ class AutoSession:
             self.cancel(now, "TRACK HERE timed out waiting for a stopped encoder sample. Update firmware if CELESTIAL_SAMPLE is unavailable.")
             return self._command("STOP")
         if self.stepped is not None and self.camera_deadline is not None and now >= self.camera_deadline:
-            self.camera_failed(now, "Camera operation timed out")
-            # A timeout means the stopped position is no longer trusted for this run.
-            self.invalidate(self.note)
-            self.phase = "FAULT"
-            self.deadline = self.continuation = None
-            return b"STOP\n"
+            if self.phase == "PHOTO_PREFLIGHT":
+                problem = "Camera and destination preflight timed out. Check the Nikon USB connection, digiCamControl named pipe and destination"
+            elif self.camera_released_at is None:
+                problem = "Timed out waiting for exposure or image evidence. Check the Nikon and digiCamControl before retrying"
+            else:
+                problem = "Timed out waiting for image verification or camera readiness. Check the photo destination and digiCamControl"
+            self.camera_failed(now, problem)
         if self.busy and ((self.deadline is not None and now >= self.deadline) or
                           (self.last_rx is not None and now - self.last_rx > 3.0)):
             if self.action == "celestial" or self.stepped is not None:
                 self._require_manual_rearm()
+            if self.stepped is not None:
+                self.photo_outcome = "Failed"
+                self.photo_error = f"Timed out in {self.phase}. Check the ESP32 connection and firmware status."
             self.invalidate("autonomous acknowledgment/telemetry timed out; coordinate confidence unknown")
             self.cancel(now, self.note)
             self.phase = "FAULT"
@@ -602,14 +623,19 @@ class AutoSession:
             settings = self.stepped.settings
             if self.phase == "PHOTO_PREFLIGHT":
                 return None
-            if self.phase == "PHOTO_SETTLE" and now >= self.settle_until and self.camera_pending is not None:
-                self.phase = "PHOTO_CAMERA_WAIT"
-                self.deadline = None
-                self.note = "Waypoint settled; waiting for camera readiness."
-            if ((self.phase == "PHOTO_SETTLE" and now >= self.settle_until) or
-                    (self.phase == "PHOTO_CAMERA_WAIT" and self.camera_pending is None)):
-                self.camera_pending = self.stepped.trigger(now)
+            if self.phase == "PHOTO_SETTLE" and now >= self.settle_until:
+                self.photo_settled_at = now
+                if self.camera_pending is not None:
+                    self.phase = "PHOTO_CAMERA_WAIT"
+                    self.deadline = None
+                    self.note = "Waypoint settled; waiting for the previous photo to finish."
+            if self.phase in ("PHOTO_SETTLE", "PHOTO_CAMERA_WAIT") and self.photo_settled_at is not None and self.camera_pending is None:
+                self.camera_pending = self.stepped.trigger(
+                    now, move_started_at=self.photo_move_at, movement_seconds=self.photo_move_seconds,
+                    settling_seconds=self.photo_settled_at - self.photo_settle_at,
+                    camera_wait_seconds=now - self.photo_settled_at)
                 self.camera_released_at = None
+                self.photo_post_ended_at = self.photo_post_result = None
                 self.phase = "PHOTO_CAPTURE"
                 if settings.dry_run:
                     self.settle_until = now + settings.exposure_seconds
@@ -626,6 +652,10 @@ class AutoSession:
             if self.phase == "PHOTO_CAPTURE" and settings.dry_run and now >= self.settle_until:
                 self.camera_completed(self.camera_pending, now)
             if (self.phase == "PHOTO_POST" and now >= self.settle_until) or self.phase == "PHOTO_DRAIN":
+                if self.phase == "PHOTO_POST":
+                    self.photo_post_ended_at = now
+                    if self.photo_post_result is not None:
+                        self._record_photo_cycle(self.photo_post_result, now)
                 if self.stepped.complete:
                     if self.camera_pending is not None:
                         self.phase = "PHOTO_DRAIN"
@@ -634,6 +664,7 @@ class AutoSession:
                         return None
                     self.stepped = None
                     self.camera_session = None
+                    self.photo_outcome = "Completed"
                     self.phase = "READY"
                     self.pending_id = self.purpose = self.continuation = self.action = self.deadline = None
                     if self.photo_start_at is not None:
@@ -686,6 +717,8 @@ class AutoSession:
                 self.deadline = now + 4.0
                 if self.stepped is not None and self.purpose == "photo" and self.photo_first_move is None:
                     self.photo_first_move = now
+                if self.stepped is not None and self.purpose == "photo":
+                    self.photo_move_at = now
             return command
         return None
 
@@ -701,8 +734,8 @@ class AutoSession:
     def take_camera_events(self):
         """Nonblocking hook: consume exposure requests only after a confirmed stop.
 
-        The serial owner submits these to the separate camera worker. Only a
-        matching completion may release PHOTO_CAPTURE and start the post delay.
+        The serial owner submits these to the camera worker. A matching readout
+        milestone can release movement while the same request finishes saving.
         """
         events, self.camera_events = self.camera_events, []
         return events
@@ -723,8 +756,16 @@ class AutoSession:
     def camera_failed(self, now, error):
         self.photo_camera_status["ready"] = "Failed"
         self._finish("Camera failed: " + error)
-        self.deadline = now + 4.0
+        # An idle STOP may only be followed by the periodic READY (5 s).
+        self.deadline = now + 8.0
         self.continuation = self._command("STOP")
+
+    def require_photo_rearm(self, reason):
+        self._manual_rearm_required = True
+        self.manual_rearm_reason = "stepped photography failed"
+        self.photo_outcome = "Failed"
+        if not self.photo_error:
+            self.photo_error = reason
 
     def _photo_counts(self, *, captured=0, downloaded=0, verified=0):
         self.photo_counts = tuple(max(before, after) for before, after in
@@ -738,20 +779,25 @@ class AutoSession:
             return
         event, detail = progress.event, progress.detail
         status = self.photo_camera_status
-        if event in ("starting_dcc", "checking_camera"):
+        if event in ("starting_dcc", "checking_camera", "waiting_for_camera"):
             status["ready"] = detail
         elif event == "shutter_delay":
             status["delay"] = detail
         elif event == "exposure_setting":
             status["exposure"] = f"{detail} configured"
         elif event == "shutter_command_issued":
-            status.update(exposure=f"{status['exposure']} / awaiting readout", ready="Busy")
+            status["ready"] = "Triggering shutter"
+        elif event == "shutter_command_returned":
+            if status["ready"] == "Triggering shutter":
+                status["ready"] = "Waiting for exposure evidence"
+        elif event == "camera_object_available":
+            status["exposure"] = "Image object reported"
         elif event == "download_started":
-            status["download"] = "Transferring (DCC log)"
+            status.update(ready="Downloading image", download="Transferring (DCC log)")
         elif event == "download_completed":
             status["download"] = "Transferred (DCC log)"
         elif event == "verification_started":
-            status["verify"] = "Checking NEF"
+            status.update(ready="Verifying image", verify="Checking NEF")
         elif event == "image_verified":
             status["verify"] = "Verified"
             self._photo_counts(captured=progress.request.segment, downloaded=progress.request.segment,
@@ -779,6 +825,10 @@ class AutoSession:
             self.camera_failed(now, error)
             return True
         self._release_photo_motion(event, now)
+        if self.photo_post_ended_at is None:
+            self.photo_post_result = event
+        else:
+            self._record_photo_cycle(event, now)
         if self.stepped.settings.dry_run:
             self.photo_progress = f"Dry Run: Simulated photo {event.segment} of {event.segments}"
             self.note = "Simulated exposure complete. Post-capture delay, motors stopped."
@@ -793,6 +843,12 @@ class AutoSession:
                 setup = self.photo_first_move - self.photo_start_at
                 self.photo_estimate = f"Estimated sequence {estimate + setup:.1f}s including setup and camera waits"
         return True
+
+    def _record_photo_cycle(self, event, now):
+        post = self.photo_post_ended_at - self.camera_released_at
+        self.photo_cycle = (f"photo={event.segment}/{event.segments} move={event.movement_seconds:.3f}s "
+                            f"settle={event.settling_seconds:.3f}s camera_wait={event.camera_wait_seconds:.3f}s "
+                            f"post={post:.3f}s total_cycle={now - event.move_started_at:.3f}s")
 
     def _describe_celestial(self, result):
         target = self.celestial.target

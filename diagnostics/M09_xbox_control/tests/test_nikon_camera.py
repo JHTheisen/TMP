@@ -1,6 +1,7 @@
 """Camera I/O is mocked: never starts DCC, connects USB, or takes a photograph."""
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -51,7 +52,7 @@ class NikonAdapterTests(unittest.TestCase):
         self.assertEqual(json.loads(Path(first.report_path).read_text())["status"], "CAPTURE_VERIFIED")
 
     def test_wrong_camera_or_bulb_does_not_trigger(self):
-        for responses in ({"get camera": "other"}, {"list cameras": "3009376\nother"},
+        for responses in ({"get camera": "other"}, {"list cameras": "3009376\n0003009376"},
                           {"list camera": "camera.shutterspeed=Bulb"},
                           {"list camera": "camera.shutterspeed=Time"}, {"list camera": ""}):
             with self.subTest(responses=responses):
@@ -143,6 +144,106 @@ class CameraWorkerTests(unittest.TestCase):
 
 
 class NikonPhotoSessionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.camera = NikonCamera(self.root, timeout=5)
+        self.cancel = threading.Event()
+        self.request = SimpleNamespace(destination=str(self.root), segments=2)
+        self.responses = {"list cameras": "00042\nsd-card", "get camera": "42", "get lastcaptured": "manual.nef",
+                          "list camera": "camera.shutterspeed=1/5\ncamera.compressionsetting=RAW",
+                          "get transfer": "Save to PC only", "list property": "property.delay=0",
+                          "list session": ("session.asksavepath=False\nsession.allowoverwrite=False\n"
+                                           "session.useoriginalfilename=False")}
+        inventory = {"devices": [{"Status": "OK", "InstanceId": r"USB\VID_04B0&PID_0443\00042"}],
+                     "clients": ["CameraControl"]}
+        for name, options in (("find_executable", {"return_value": self.root / "CameraControlRemoteCmd.exe"}),
+                              ("inventory", {"return_value": inventory}),
+                              ("remote", {"side_effect": self.remote})):
+            patch = mock.patch.object(diagnostic, name, **options)
+            setattr(self, name + "_mock", patch.start())
+            self.addCleanup(patch.stop)
+
+    def remote(self, executable, command, records, **kwargs):
+        return self.responses[command]
+
+    def prepare(self):
+        return self.camera.prepare(self.request, self.cancel, lambda *args: None)
+
+    def test_preflight_ignores_unrelated_entry_and_normalizes_padding(self):
+        result = self.prepare()
+        self.assertFalse(result.error)
+        self.assertEqual(result.session.serial, "42")
+
+    def test_preflight_selects_exact_listed_serial_and_checks_readback(self):
+        self.responses["get camera"] = "sd-card"
+        self.responses["set camera 00042"] = ""
+        self.assertIn("current selection 'sd-card'", self.prepare().error)
+        self.remote_mock.assert_any_call(mock.ANY, "set camera 00042", mock.ANY, timeout=mock.ANY)
+
+        def select(exe, command, records, **kwargs):
+            if command == "set camera 00042":
+                self.responses["get camera"] = "42"
+            return self.remote(exe, command, records, **kwargs)
+
+        self.remote_mock.side_effect = select
+        self.assertFalse(self.prepare().error)
+
+    def test_preflight_rejects_ambiguous_or_missing_z6_and_unsafe_route(self):
+        for reply in ("42\n00042", "sd-card"):
+            with self.subTest(reply=reply):
+                self.responses["list cameras"] = reply
+                self.assertIn("Expected one", self.prepare().error)
+        self.responses["list cameras"] = "42"
+        self.responses["list session"] = self.responses["list session"].replace("False", "True", 1)
+        self.assertIn("asksavepath", self.prepare().error)
+
+    def test_preflight_distinguishes_unavailable_executable_and_pipe_timeout(self):
+        self.remote_mock.side_effect = subprocess.TimeoutExpired("test", 3)
+        error = self.prepare().error
+        self.assertIn("TimeoutError", error)
+        self.assertIn("Use named pipe", error)
+        self.find_executable_mock.return_value = None
+        self.assertIn("not found", self.prepare().error)
+
+    def test_shutter_failure_and_missing_or_bad_nef_are_actionable(self):
+        session = self.prepare().session
+        for shot, (fields, expected_error) in enumerate((
+                ({"remote_command_error": "Error Nikon busy"}, "Nikon busy"),
+                ({}, "exposure or image evidence"),
+                ({"camera_object_observed": True}, "download or verification timed out"),
+                ({"file_verification_errors": {"file": "Image too small"}}, "Image too small")), 1):
+            with self.subTest(fields=fields):
+                self.responses["get lastcaptured"] = "manual.nef" if shot == 1 else f"IMG_{shot - 1:04d}.NEF"
+
+                def failure(command, folder, timeout, report, **kwargs):
+                    report.update(status="CAPTURE_UNVERIFIED", shutter_command_attempted=True, **fields)
+
+                with mock.patch.object(diagnostic, "capture_once", side_effect=failure) as capture:
+                    result = self.camera.capture_waypoint(SimpleNamespace(segment=shot), self.cancel, session, lambda *args: None)
+                self.assertIn(expected_error, result.error)
+                self.assertFalse(result.images)
+                capture.assert_called_once()
+
+    def test_repeat_run_disambiguates_the_previous_lastcaptured_basename(self):
+        self.responses["get lastcaptured"] = "img_0001.nef"
+        session = self.prepare().session
+        seen = []
+
+        def capture(command, folder, timeout, report, *, expected, **kwargs):
+            self.assertEqual(command[2], "capturenoaf " + str(expected.with_suffix("")))
+            seen.append(expected.name)
+            self.responses["get lastcaptured"] = expected.name
+            report.update(status="CAPTURE_VERIFIED", images=[{"path": str(expected)}], shutter_command_attempted=True)
+
+        with mock.patch.object(diagnostic, "capture_once", side_effect=capture):
+            for shot in (1, 2):
+                result = self.camera.capture_waypoint(SimpleNamespace(segment=shot), self.cancel, session, lambda *args: None)
+                self.assertFalse(result.error)
+        self.assertTrue(seen[0].startswith("IMG_0001_"))
+        self.assertEqual(seen[1], "IMG_0002.NEF")
+
     def test_only_fresh_expected_nef_and_transfer_trace_release_before_verification(self):
         for transfer in (True, False):
             with self.subTest(transfer=transfer), tempfile.TemporaryDirectory() as directory:
@@ -153,23 +254,32 @@ class NikonPhotoSessionTests(unittest.TestCase):
                 now = [0.0]
 
                 def shutter(*args, **kwargs):
-                    shot.write_bytes(b"II*\x00" + b"raw" * 1000)
                     if transfer:
                         with log.open("a", encoding="utf-8") as recording:
-                            recording.write("CONST_Event_ObjectAddedInSdramC101 L:\nPhoto transfer begin\nTransfer time : .900\n")
+                            recording.write("CONST_Event_ObjectAddedInSdramC101 L:\nPhoto transfer begin\n")
                     return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    if now[0] >= 1 and not shot.exists():
+                        self.assertNotIn("safe_to_move", events)
+                        if transfer:
+                            with log.open("a", encoding="utf-8") as recording:
+                                recording.write("Transfer time : .900\n")
+                        shot.write_bytes(b"II*\x00" + b"raw" * 1000)
 
                 events, report = [], {}
                 with mock.patch.object(diagnostic, "DEFAULT_DCC_LOG", log), \
                         mock.patch.object(diagnostic.subprocess, "Popen", side_effect=shutter), \
                         mock.patch.object(diagnostic.time, "perf_counter", side_effect=lambda: now[0]), \
-                        mock.patch.object(diagnostic.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)), \
+                        mock.patch.object(diagnostic.time, "sleep", side_effect=sleep), \
                         mock.patch.object(diagnostic, "image_evidence", return_value={"path": str(shot)}):
                     diagnostic.capture_once(["fake.exe"], root, 10, report, expected=shot,
                                             progress=lambda event, _: events.append(event))
                 self.assertEqual(report["status"], "CAPTURE_VERIFIED")
                 self.assertIn("image_verified", events)
                 if transfer:
+                    self.assertEqual(report["dcc_usb_transfer_seconds"], .9)
                     self.assertLess(events.index("safe_to_move"), events.index("verification_started"))
                 else:
                     self.assertNotIn("safe_to_move", events)
@@ -190,7 +300,8 @@ class NikonPhotoSessionTests(unittest.TestCase):
                 return {"list cameras": "42", "get camera": "42", "get lastcaptured": shutter["last"],
                         "list camera": "camera.shutterspeed=30s\ncamera.compressionsetting=RAW",
                         "get transfer": "Save to PC only", "list property": "property.delay=0",
-                        "list session": "session.asksavepath=False\nsession.allowoverwrite=False\nsession.useoriginalfilename=False"}[command]
+                        "list session": ("session.asksavepath=False\nsession.allowoverwrite=False\n"
+                                         "session.useoriginalfilename=False")}[command]
 
             def capture(command, folder, timeout, report, *, expected, progress, **kwargs):
                 self.assertEqual(str(expected.with_suffix("")), command[2].removeprefix("capturenoaf "))

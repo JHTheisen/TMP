@@ -424,6 +424,29 @@ class AutoUiTests(unittest.TestCase):
         self.assertIsNone(auto.stepped)
         self.assertEqual(session.state, "active")
 
+    def test_delayed_preflight_failure_leaves_ui_live_and_rearms_with_original_error(self):
+        camera = mock.Mock()
+        reports = []
+        camera.submit.return_value = True
+        camera.poll_progress.return_value = ()
+        camera.poll.side_effect = lambda: reports.pop() if reports else None
+
+        def fail(_):
+            request = camera.submit.call_args.args[0]
+            reports.append(CaptureResult(request, error="Nikon USB connection lost"))
+
+        _, writes, session, auto, frames, log = self.run_photo_ui(
+            lambda click: [(1.8, click("play_stepped")), (3.0, fail),
+                           (3.4, lambda port: port.axes.__setitem__(0, .8)),
+                           (3.55, lambda port: port.axes.__setitem__(0, 0))], until=4.4, camera=camera)
+        self.assertFalse(any(data.startswith((b"KEYMOVE ", b"KEYRETURN ")) for _, data in writes))
+        self.assertIn("CAMERA_PREFLIGHT_RESULT accepted=True outcome=failed", log)
+        self.assertIn("Nikon USB connection lost", auto.photo_error)
+        self.assertEqual(auto.phase, "READY")
+        self.assertEqual(session.state, "active")
+        self.assertGreater(sum(2.0 < at < 3.0 for at, _ in frames), 10)
+        self.assertTrue(any(2.0 < at < 3.0 and data == b"STATUS\n" for at, data in writes))
+
     def test_photo_rejection_requires_displacement_then_center_before_manual_rearm(self):
         dashboard_type = xbox_control.OperatorDashboard
         def create_dashboard(*args, **kwargs):

@@ -565,26 +565,49 @@ class OperatorDashboard:
             left = panel.x + 14
             self._text(screen, self.small, f"{disk}  |  {self.photo_destination_status}", (left, panel.y + 183),
                        GREEN if free is not None else AMBER)
-            phase = auto.phase if auto.stepped is not None else ""
-            move = "Moving" if phase.startswith("KEYMOVE") else "Stopped"
-            settle = {"AT_A_SETTLE": "Settling at A", "PHOTO_SETTLE": "Settling",
-                      "PHOTO_POST": "Post-exposure delay"}.get(phase, "Waiting")
-            status = auto.photo_camera_status if not self.photo_dry_run else {}
-            values = [f"Gimbal  {move}     Settling  {settle}     Camera  {status.get('ready', 'Waiting for preflight')}",
-                      f"Release delay  {status.get('delay', 'Unknown')}     Exposure  {status.get('exposure', 'Waiting')}",
-                      f"Download  {status.get('download', 'Waiting')}     Verification  {status.get('verify', 'Waiting')}"]
-            if self.photo_dry_run:
-                values = [f"Gimbal  {move}     Settling  {settle}     Exposure  {'Simulating' if phase == 'PHOTO_CAPTURE' else 'Simulated'}"]
+            phase, plan = auto.phase, auto.stepped
+            dry_run = plan.settings.dry_run if plan is not None else self.photo_dry_run
+            status = auto.photo_camera_status
+            operation = auto.photo_outcome or "Ready to start"
+            camera = status.get("ready", "Checking camera")
+            counter = ""
+            if plan is not None:
+                operation = {
+                    "PREFLIGHT_STOP": "Stopping for preflight", "SNAPSHOT": "Checking stopped position",
+                    "PHOTO_PREFLIGHT": "Checking camera", "KEYMOVE_PREPARED": "Advancing to next waypoint",
+                    "KEYMOVE_PENDING": "Starting waypoint movement", "KEYMOVE_ACTIVE": "Moving to waypoint",
+                    "RETURN_WAIT": "Confirming return to A", "AT_A_SETTLE": "Settling at A",
+                    "PHOTO_READY_WAIT": "Confirming waypoint stop", "PHOTO_SETTLE": "Settling",
+                    "PHOTO_CAPTURE": "Simulating exposure" if dry_run else camera,
+                    "PHOTO_POST": "Post-shot delay", "PHOTO_CAMERA_WAIT": "Waiting for camera",
+                    "PHOTO_DRAIN": "Finishing final photo",
+                }.get(phase, "Preparing stepped photos")
+                if phase.startswith("KEYMOVE") and auto.purpose == "return":
+                    operation = "Returning to A"
+                if auto.purpose == "photo":
+                    waypoint = plan.index if phase in ("PHOTO_CAPTURE", "PHOTO_POST", "PHOTO_DRAIN") else plan.index + 1
+                    counter = f"  |  Waypoint {waypoint}/{plan.settings.segments}"
+                if auto.camera_pending is not None and hasattr(auto.camera_pending, "segment"):
+                    counter += f"  |  Photo {auto.camera_pending.segment}/{plan.settings.segments}"
+                counter += f"  |  {max(0, now - auto.photo_start_at):.1f}s elapsed" if auto.photo_start_at is not None else ""
+            values = [operation + counter]
+            if not dry_run and plan is not None:
+                exposure = f"Exposure  {status.get('exposure', 'Waiting')}"
+                delay = status.get("delay", "Unknown")
+                if delay != "Unknown":
+                    exposure += f"     Release delay  {delay}"
+                values.extend([camera if camera != operation else exposure,
+                               f"Download  {status.get('download', 'Waiting')}     Verification  {status.get('verify', 'Waiting')}"])
             for index, value in enumerate(values):
                 self._text(screen, self.small, value, (left, panel.y + 205 + 18 * index))
             summary = auto.photo_timing or f"Requested motion {auto.duration}s"
             self._text(screen, self.small, summary, (left, panel.y + 264), MUTED)
-            estimate = auto.photo_estimate or ("Total estimate available after the first photo" if not self.photo_dry_run else "")
+            estimate = auto.photo_estimate or ("Total estimate available after the first photo" if plan is not None and not dry_run else "")
             self._text(screen, self.small, estimate, (left, panel.y + 283), MUTED)
-            message = self.notice or auto.note
+            message = auto.photo_error or self.notice or auto.note
             for index, line in enumerate(textwrap.wrap(message, width=max(65, (panel.width - 28) // 8))[:2]):
                 self._text(screen, self.small, line, (left, panel.y + 302 + index * 17),
-                           AMBER if status.get("ready") == "Failed" else MUTED)
+                           AMBER if auto.photo_error else MUTED)
             progress = auto.photo_progress
             if progress and auto.stepped is None:
                 progress = "Last run | " + progress

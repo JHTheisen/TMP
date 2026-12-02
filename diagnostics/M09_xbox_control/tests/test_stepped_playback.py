@@ -37,8 +37,27 @@ class PhotoPlaybackTests(unittest.TestCase):
         auto = self.start(prepare=False, current=(91, -103, 71))
         self.prepare(auto, "Destination unavailable")
         self.assertIn("Destination unavailable", auto.note)
+        auto.receive("M09 READY", .35)  # Buffered READY must not acknowledge unsent STOP.
+        self.assertEqual(auto.phase, "FINISH_WAIT")
         self.assertEqual(auto.frame(.4), b"STOP\n")
         self.assertIsNone(auto.stepped)
+        auto.receive("M09 READY", 5.4)  # Idle periodic READY can take five seconds.
+        self.assertEqual(auto.phase, "READY")
+        auto.cancel(5.5)
+        self.assertIn("Destination unavailable", auto.photo_error)
+
+    def test_missing_preflight_result_times_out_and_recovers_on_ready(self):
+        auto = self.start(prepare=False)
+        deadline = auto.camera_deadline
+        request, = auto.take_camera_events()
+        auto.receive("M09 READY", deadline)
+        self.assertEqual(auto.frame(deadline), b"STOP\n")
+        self.assertIn("preflight timed out", auto.photo_error)
+        self.assertIn("A", auto.frames)
+        self.assertFalse(auto.camera_prepared(request, deadline + .01, object()))
+        auto.receive("M09 READY", deadline + .1)
+        self.assertEqual(auto.phase, "READY")
+        self.assertTrue(auto.consume_manual_rearm_required())
 
     def test_readout_releases_motion_while_verification_blocks_next_shutter(self):
         auto = self.start(PhotoSettings(2, 0, .2))
@@ -46,6 +65,9 @@ class PhotoPlaybackTests(unittest.TestCase):
         auto.frame(.71)
         first, = auto.take_camera_events()
         auto.camera_update(SimpleNamespace(request=first, event="shutter_command_returned", detail="OK", at=.8), .8)
+        self.assertEqual(auto.phase, "PHOTO_CAPTURE")
+        auto.camera_update(SimpleNamespace(request=first, event="download_started", detail="USB", at=.85), .85)
+        self.assertIsNone(auto.frame(.86))
         self.assertEqual(auto.phase, "PHOTO_CAPTURE")
         auto.camera_update(SimpleNamespace(request=first, event="safe_to_move", detail="NEF seen", at=.9), .9)
         self.assertIsNone(auto.frame(1.09))
@@ -55,6 +77,7 @@ class PhotoPlaybackTests(unittest.TestCase):
         self.assertEqual(auto.take_camera_events(), [])
         self.assertTrue(auto.camera_completed(first, 1.5))
         self.assertIn("Estimated sequence", auto.photo_estimate)
+        self.assertIn("move=1.250s settle=0.010s camera_wait=0.000s post=0.210s total_cycle=1.100s", auto.photo_cycle)
         auto.frame(1.51)
         second, = auto.take_camera_events()
         self.assertEqual(second.segment, 2)
@@ -166,7 +189,8 @@ class PhotoPlaybackTests(unittest.TestCase):
         self.assertEqual(auto.take_camera_events(), [])
 
     def test_stop_abort_and_takeover_discard_pending_photos(self):
-        for phase in ("KEYMOVE_PREPARED", "KEYMOVE_ACTIVE", "PHOTO_READY_WAIT", "PHOTO_SETTLE", "PHOTO_CAPTURE", "PHOTO_POST"):
+        for phase in ("PHOTO_PREFLIGHT", "KEYMOVE_PREPARED", "KEYMOVE_ACTIVE", "PHOTO_READY_WAIT", "PHOTO_SETTLE",
+                      "PHOTO_CAPTURE", "PHOTO_POST", "PHOTO_CAMERA_WAIT", "PHOTO_DRAIN"):
             for reason in ("STOP", "joystick takeover", "abort"):
                 with self.subTest(phase=phase, reason=reason):
                     auto = self.start()
